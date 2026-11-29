@@ -2872,14 +2872,16 @@
     var plain = readerText(textNode), from = plain.at[Math.min(at, plain.at.length - 1)], until = plain.at[Math.min(to, plain.at.length - 1)];
     var words = plain.text.slice(from, until);
     if (!words.trim()) return null;
-    // Where nothing is hidden the words are the ones shown selected, spaces and all. A long press on a
-    // line's first word in its own element (a mark, bold, a link) starts the range at the end of the
-    // line above, before the space the wrap hid, which the shown words leave out; a triple click ends
-    // after the break. Where marks or notes are hidden, the words are trimmed.
+    // Where nothing is hidden the words are the ones shown selected. A long press on a line's first word
+    // in its own element (a mark, bold, a link) starts the range at the end of the line above, before
+    // the space the wrap hid, which the shown words leave out; a triple click ends after the break.
+    // Either way, and where marks or notes are hidden, the words are trimmed: handles moved to " a link
+    // so" quote "a link so", as the writing bar's Comment and comments.js quote them.
     var shown = plain.text === textNode.textContent ? quote : '', inside = shown ? words.indexOf(shown) : -1;
-    var lead = inside >= 0 ? inside : /^\s*/.exec(words)[0].length;
-    var trail = inside >= 0 ? words.length - inside - shown.length : /\s*$/.exec(words)[0].length;
-    at = from + lead; quote = words.slice(lead, words.length - trail);
+    var lead = inside >= 0 ? inside : 0, trail = inside >= 0 ? words.length - inside - shown.length : 0;
+    quote = words.slice(lead, words.length - trail);
+    lead += /^\s*/.exec(quote)[0].length; quote = quote.trim();
+    at = from + lead;
     var text = plain.text;
     var md = MD();
     if (b && text === b.text && md.makeAnchor) {

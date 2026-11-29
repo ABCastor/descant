@@ -71,7 +71,7 @@
     actions: null, desktopActions: null, keyboardCaret: null,
     keyboardOverride: null, viewportHigh: 0, viewportWidth: 0, viewportOrientation: null,
     resizeObserver: null, headingBlockId: null,
-    touchEnabled: true, tuck: null, touch: null, saveWatched: null
+    touchEnabled: true, tuck: null, touch: null, saveWatched: null, lift: null
   };
   var touchMedia = global.matchMedia && global.matchMedia('(any-pointer: coarse)');
   function touchScreen() {
@@ -362,7 +362,7 @@
     if (S.root) S.root.remove();
     if (S.tuck) S.tuck.remove();
     S.tuck = null;
-    S.root = null; S.row = null; S.heading = null; S.headingBlockId = null; S.actions = null;
+    S.root = null; S.row = null; S.heading = null; S.headingBlockId = null; S.actions = null; S.lift = null;
     if (S.app) S.app.dataset.touchFormat = '0';
   }
 
@@ -644,9 +644,59 @@
       var id = button.dataset.command;
       setDisabled(button, id === 'undo' || id === 'redo' ? !state[id] : id === 'comment' ? !selected(e) : unable(id));
     });
+    if (S.row) liftSelection();
     if (S.row && S.row.parentNode && S.root.dataset.arrangement === 'writing') peek(S.row.parentNode, S.row);
     if (S.row && S.row.parentNode) edges(S.row.parentNode, S.row);
     announce();
+  }
+
+  // Words selected with the keyboard up: iOS shows only its own menu over the paragraph being typed in
+  // (editor.js systemMenuOver), so the page's Copy/Comment/Share never opens there. A strip that scrolls
+  // brings what acts on selected words to its start, Bold, Italic, Link and Comment, the four in view and
+  // clear of its fade; when no words are selected the tools go back to their order and the strip to where
+  // the writer left it. Both ways a tool that keeps its neighbours glides from where it was drawn (the
+  // motion kit's bar timing), and one that jumps past others (Comment, Paragraph) fades in where it lands
+  // once they have cleared it, so no two tools cross; under Reduce Motion every tool that moved fades in
+  // place.
+  var LIFT = ['bold', 'italic', 'link', 'comment'];
+  function liftSelection() {
+    var row = S.row, kids = Array.prototype.slice.call(row.children || []), motion = Castor.motion;
+    var tool = function (id) { return kids.filter(function (k) { return k.dataset && k.dataset.command === id; })[0]; };
+    var comment = tool('comment');
+    if (S.lift && S.lift.row !== row) S.lift = null;   // the bar was built again
+    var want = !!(comment && !comment.disabled && S.root.dataset.arrangement === 'writing' && S.root.dataset.open === '1');
+    // Only a strip that scrolls (one that shows every tool has them all in view already).
+    if (want === !!S.lift || want && !(row.scrollWidth > row.clientWidth + 1)) return;
+    var animate = S.root.dataset.open === '1' && motion && motion.glide;
+    var before = animate ? kids.map(function (k) { return k.getBoundingClientRect().left; }) : null;
+    if (want) {
+      S.lift = { row: row, scroll: row.scrollLeft, order: kids };
+      for (var i = LIFT.length - 1; i >= 0; i--) {
+        var b = tool(LIFT[i]);
+        if (b) row.insertBefore(b, row.firstChild);
+      }
+      row.scrollLeft = 0;
+    } else {
+      // The order the strip had before, for every tool still in it. Undo and Redo, which join the strip
+      // while a comment shows in the bar, stay after the tools whenever they came.
+      var order = S.lift.order, scroll = S.lift.scroll, anchor = null;
+      S.lift = null;
+      for (var k = 0; k < kids.length && !anchor; k++) if (order.indexOf(kids[k]) < 0) anchor = kids[k];
+      for (var j = order.length - 1; j >= 0; j--) {
+        if (order[j].parentNode === row) { row.insertBefore(order[j], anchor); anchor = order[j]; }
+      }
+      row.scrollLeft = scroll;
+    }
+    if (!before) return;
+    var calm = motion.reduced();
+    kids.forEach(function (k, n) {
+      var dx = before[n] - k.getBoundingClientRect().left, jump = Math.abs(Array.prototype.indexOf.call(row.children, k) - n) > 1;
+      if (Math.abs(dx) < 1) return;
+      if (!calm && !jump) { motion.glide(k, dx, 0, 'bar'); return; }
+      if (k._castorGlide) k._castorGlide.cancel();
+      // It waits for the gliding ones to clear its place (half the glide), hidden until then.
+      if (k.animate) k.animate([{ opacity: 0 }, { opacity: 1 }], { duration: motion.ms('fade'), delay: calm ? 0 : motion.ms('bar') / 2, fill: 'backwards', easing: 'ease-out' });
+    });
   }
 
   function refresh() {

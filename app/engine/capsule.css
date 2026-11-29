@@ -284,7 +284,9 @@ html[data-keys="off"] #app #topbar.mast #more-sheet #castor-shortcuts { display:
 #app[data-mode="desktop"] .dock .dock-clip, #app[data-mode="desktop"] .dock .dock-inner { width: 100% !important; height: 100%; }
 #app[data-mode="desktop"] .dock .dock-resizer { display: none; }
 #app[data-mode="desktop"] .dock .panel { background: transparent; border: 0; box-shadow: none; }
-#app .dock .panel-head .panel-title { font: 600 17px/1.2 var(--font-ui-heading, Newsreader, Georgia, serif); letter-spacing: -.01em; text-box: trim-both cap alphabetic; }
+/* Trimmed to its capitals so the title sits on the head's centre line; the padding gives the clip box
+   (overflow: hidden, for the ellipsis) back the ascenders and descenders, the "g" of Changes. */
+#app .dock .panel-head .panel-title { font: 600 17px/1.2 var(--font-ui-heading, Newsreader, Georgia, serif); letter-spacing: -.01em; text-box: trim-both cap alphabetic; padding-block: .35em; margin-block: -.35em; }
 @media (prefers-reduced-motion: reduce) { #app[data-mode="desktop"] .dock { transition: none; } }
 
 /* ---- the sheet (iPad upright, phone) ------------------------------------------
