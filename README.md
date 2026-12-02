@@ -64,3 +64,5 @@ Descant does not know where you publish. `PUBLISHING.md` in your writing space e
 Apache License 2.0, see `LICENSE`. Bundled fonts keep their own licences, listed in `NOTICE`.
 
 <p><a href="https://abcastor.com"><img src="docs/castor-footer.svg" width="350" alt="Chip, the Castor beaver, Castor, we give a dam"></a></p>
+
+<p><a href="https://emanuelegrusso.com"><img src="docs/credit/by-ema.svg" alt="By Emanuele Russo"></a></p>
