@@ -2681,13 +2681,44 @@
     if (coarsePointer()) {
       var touch = ['copy'];
       if (comment) touch.push('comment');
+      if (Castor.versions && Castor.versions.available && Castor.versions.available()) touch.push('version');
       if (global.navigator && typeof global.navigator.share === 'function') touch.push('share');
       return touch;
     }
     var items = opts.readOnly ? [] : ['bold', 'italic'];
     if (comment) items.push('comment');
     if (!opts.readOnly) items.push('link');
+    // New version of the selected words (versions.js), wherever the words can have versions.
+    if (Castor.versions && Castor.versions.available && Castor.versions.available()) items.push('version');
     return items.length ? items : ['copy'];
+  }
+  // Where a block starts in getSource(): the gap getSource() writes before each block, then its words.
+  function blockSourceStart(id) {
+    var offset = 0;
+    for (var i = 0; i < blocks.length; i++) {
+      var block = blocks[i];
+      if (block.empty && !block.source) continue;
+      offset += (typeof block.sep === 'string' ? block.sep : (i === 0 ? '' : '\n\n')).length;
+      if (block.id === id) return offset;
+      offset += block.source.length;
+    }
+    return null;
+  }
+  /* The selected words as a range of getSource(), over one paragraph or several, whether the words
+     are in the paragraph being typed in or drawn for reading; null when nothing is selected. A press
+     on the menu keeps the range it began over (iOS can move the selection under the finger). */
+  function selectionSource(live) {
+    var press = !live && selMenu && selMenu.press;
+    if (press && press.source && Date.now() - press.at < 2000) return press.source;
+    var at = pageSelection();
+    if (at && at.parts.length) {
+      var first = at.parts[0], last = at.parts[at.parts.length - 1];
+      var a = blockSourceStart(first.id), b = blockSourceStart(last.id);
+      if (a != null && b != null && b + last.end > a + first.start) return { start: a + first.start, end: b + last.end };
+    }
+    var c = focusId && caretSource();
+    if (c && c.end > c.start) { var o = blockSourceStart(focusId); if (o != null) return { start: o + c.start, end: o + c.end }; }
+    return null;
   }
   // Each word's glyph is drawn like the writing bar's: B and I as letters, the comment and the link
   // as the bar's own strokes.
@@ -2699,6 +2730,7 @@
       bold: { label: 'Bold', keys: ['MOD B', 'MOD+B'], glyph: '<b>B</b>' },
       italic: { label: 'Italic', keys: ['MOD I', 'MOD+I'], glyph: '<i>I</i>' },
       link: { label: 'Link', keys: ['MOD K', 'MOD+K'], glyph: stroke + '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>' },
+      version: { label: 'New version', keys: ['ALT Enter', 'Alt+Enter'], glyph: stroke + '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M16 17h6"/><path d="M19 14v6"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l.82-.37"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l1.29-.59"/></svg>' },
       share: { label: 'Share' }
     }[id];
   }
@@ -2734,6 +2766,7 @@
       return;
     }
     if (id === 'bold' || id === 'italic' || id === 'link') { selectionCommand(id); return; }
+    if (id === 'version') { if (Castor.versions && Castor.versions.fromSelection) Castor.versions.fromSelection(); return; }
     if (!a) return;
     if (opts.onComment) opts.onComment(a);
     else if (Castor.comments && Castor.comments.add) Castor.comments.add(a, '');
@@ -2768,7 +2801,7 @@
       if (item.command && Castor.commands && Castor.commands.hint) Castor.commands.hint(btn, item.command);
       else if (item.keys && Castor.keys && Castor.keys.hint) Castor.keys.hint(btn, item.keys[0], item.keys[1]);
       btn.addEventListener('mousedown', function (e) { e.preventDefault(); });
-      btn.addEventListener('pointerdown', function () { if (selAnchor) selMenu.press = { anchor: selAnchor, at: Date.now() }; });
+      btn.addEventListener('pointerdown', function () { if (selAnchor) selMenu.press = { anchor: selAnchor, at: Date.now(), source: selectionSource(true) }; });
       btn.addEventListener('pointercancel', function () { selMenu.press = null; });
       btn.addEventListener('click', function () { runMenu(id, btn); });
       selMenu.appendChild(btn);
@@ -7131,6 +7164,7 @@
     undo: undo,
     redo: redo,
     getSelectionAnchor: function () { return selAnchor; },
+    selectionSource: function () { return selectionSource(false); },
     hideSelectionMenu: hideSelMenu,
     closePicker: closePicker,
     isFocused: function () { return !!focusId; },

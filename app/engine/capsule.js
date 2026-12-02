@@ -112,10 +112,10 @@
     var b = bar();
     if (!b) return;
     var counts = {
-      comments: Castor.comments && Castor.comments.list ? Castor.comments.list().filter(function (t) { return !t.done; }).length : 0,
+      comments: Castor.comments && Castor.comments.list ? Castor.comments.list().filter(function (t) { return !t.done && !t.on; }).length : 0,   // comments on versions show with them (versions.js)
       changes: Castor.changes && Castor.changes.current ? Castor.changes.current().unread : 0
     };
-    if (Castor.versions) counts.drafts = Castor.versions.count();
+    if (Castor.drafts && Castor.drafts.count) counts.drafts = Castor.drafts.count();
     Object.keys(counts).forEach(function (id) {
       var w = b.querySelector('[data-panel="' + id + '"]') || doc.querySelector('#app [data-panel="' + id + '"]');
       if (!w) return;

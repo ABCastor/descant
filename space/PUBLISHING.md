@@ -20,7 +20,7 @@ tags:
 
 Your agent may add header fields your platform needs (`date`, `canonical`, `cover`). Descant keeps fields it does not know.
 
-Inside the body, text between `%%` marks is a private note to yourself and must never be published; the same goes for everything in `materials/`, `review/` (comments) and `drafts/`. Images live in the article's `images/` folder and are linked by relative path.
+Inside the body, text between `%%` marks is a private note to yourself and must never be published; the same goes for everything in `materials/`, `review/` (comments), `drafts/` and `versions/` (the other wordings of a passage; the article holds the kept one). Images live in the article's `images/` folder and are linked by relative path.
 
 ## What to build
 

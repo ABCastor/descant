@@ -1,4 +1,4 @@
-"""Comments-only program API and the durable mention queue. No model or secrets here."""
+"""Private writing proposals, comments and the durable mention queue. No model or secrets here."""
 import copy
 import datetime
 import hashlib
@@ -95,6 +95,8 @@ def context(app, path):
     files, omitted, size = {}, [], 0
     for entry in sorted(root.rglob('*')):
         relative = entry.relative_to(root).as_posix()
+        if app.versions_path(relative):
+            continue
         safe = app.sandbox_path(root, relative)
         if not safe or not safe.is_file():
             continue
@@ -113,7 +115,8 @@ def context(app, path):
         size += safe.stat().st_size
     # The complete article is separate even if it exceeds the folder context limit.
     return {'path': path, 'sha': app.git('rev-parse', 'HEAD').stdout.strip(), 'markdown': (app.REPO_ROOT / path).read_text('utf-8'),
-            'threads': app.comment_threads(path), 'files': files, 'omitted': omitted}
+            'threads': app.comment_threads(path), 'files': files, 'omitted': omitted,
+            'passages': app.passage_versions(path)['passages']}
 
 
 def recorded_bytes(app, target):
@@ -129,8 +132,7 @@ def recorded_bytes(app, target):
     return stored.stdout
 
 
-def append(app, body):
-    path = article(app, body.get('path'))
+def attribution(app, body):
     actor = body.get('actor', '')
     if not isinstance(actor, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,79}', actor) or actor.lower() in ('human', 'you', 'both') + tuple(k for k in aliases(app) if k != 'agent'):
         raise ValueError('actor must name the agent, never a human')
@@ -139,6 +141,24 @@ def append(app, body):
         raise ValueError('principal must be one of the writers: ' + ', '.join(writers(app)))
     if 'model' in body and body['model'] != actor:
         raise ValueError('model must exactly match the declared actor')
+    return principal, actor
+
+
+def version_attribution(app, body):
+    principal, actor = attribution(app, body)
+    request_id = body.get('request_id')
+    app.reply_identity({'id': request_id})
+    if not request_id:
+        raise ValueError('request_id is required for safe retries')
+    basis = body.get('basis', 'instruction')
+    if basis not in ('instruction', 'review', 'autonomous'):
+        raise ValueError('basis must be instruction, review or autonomous')
+    return principal, actor, basis
+
+
+def append(app, body):
+    path = article(app, body.get('path'))
+    principal, actor = attribution(app, body)
     text = body.get('text')
     request_id = body.get('request_id')
     if not isinstance(text, str) or not text.strip() or len(text) > 30_000:

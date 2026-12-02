@@ -1263,6 +1263,9 @@
       note: t.note || '',
       reanchoredFrom: t.reanchoredFrom || '',
       refersTo: t.refersTo || '',
+      // A comment on versions of a passage (versions.js shows it): kept as written, never drawn here.
+      ...(typeof t.passage === 'string' && t.passage ? { passage: t.passage } : {}),
+      ...(t.on === 'all' || Array.isArray(t.on) ? { on: t.on === 'all' ? 'all' : t.on.map(String) } : {}),
       pending: !!t.pending
     };
   }
@@ -2224,8 +2227,11 @@
     for (var i = 0; i < S.threads.length; i++) if (S.threads[i].id === id) return S.threads[i];
     return null;
   }
+  // A thread on versions of a passage is about those versions, not the article's words.
+  function aboutArticle(t) { return !t.on; }
   function visibleThreads() {
     return S.threads.filter(function (t) {
+      if (t.on) return false;   // on versions of a passage (aboutArticle)
       var messages = [t].concat(t.replies || []);
       var status = S.filter === 'all' || (S.filter === 'withdrawn' ? messages.some(function (m) { return m.actions && m.actions.withdrawn; }) : S.filter === 'done' ? t.done : !t.done);
       if (!status) return false;
@@ -2240,7 +2246,7 @@
     });
   }
   function doneCount() {
-    return S.threads.filter(function (t) { return t.done; }).length;
+    return S.threads.filter(function (t) { return t.done && aboutArticle(t); }).length;
   }
 
   function pairWith(id, on, from) {
@@ -3060,7 +3066,7 @@
   function emptyWords() {
     if(S.authorFilter||S.filter==='all'||S.filter==='withdrawn')return 'No comments match these filters.';
     if (S.filter === 'done') return EMPTY.done;
-    var done = S.threads.filter(function (t) { return t.done; }).length;
+    var done = S.threads.filter(function (t) { return t.done && aboutArticle(t); }).length;
     if (!done) return EMPTY.open;
     return 'Nothing open. ' + done + (done === 1 ? ' comment is' : ' comments are') +
       ' marked done. Press Done above to read them.';

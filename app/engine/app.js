@@ -4336,11 +4336,11 @@
     var install = Castor.app && Castor.app.data && Castor.app.data.install;
     var personal = !!(install && install.kind === 'personal');
     if (personal && typeof registerPublishSetup === 'function') registerPublishSetup();
-    ['subtitle', 'goals', 'language', 'files', 'drafts', 'footnotes', 'outline', 'mentions', 'links', 'changes', 'commands', 'fonts', 'island', 'readerShell', 'walkthrough', 'publication', 'publishState', 'checking', 'offline', 'touchLayout'].forEach(function (name) {
+    ['subtitle', 'goals', 'language', 'files', 'drafts', 'footnotes', 'outline', 'mentions', 'links', 'changes', 'commands', 'fonts', 'island', 'readerShell', 'walkthrough', 'publication', 'publishState', 'checking', 'offline', 'touchLayout', 'versions'].forEach(function (name) {
       var mod = Castor[name];
       if (!mod || typeof mod.mount !== 'function') return;
       if (personal && ['publication', 'publishState', 'offline'].indexOf(name) >= 0) return;
-      if (reader && ['goals', 'files', 'drafts', 'changes', 'island', 'publication', 'publishState', 'checking', 'offline', 'touchLayout'].indexOf(name) >= 0) return;
+      if (reader && ['goals', 'files', 'drafts', 'changes', 'island', 'publication', 'publishState', 'checking', 'offline', 'touchLayout', 'versions'].indexOf(name) >= 0) return;
       try { mod.mount(ctx()); } catch (e) { console.error('[castor] ' + name, e); }
     });
     if (reader) {

@@ -68,6 +68,7 @@ from urllib.parse import urlparse, parse_qs, quote
 
 APP_DIR = Path(__file__).resolve().parent          # design/app
 sys.path.insert(0, str(APP_DIR))
+import passages
 import publication
 import space_config
 REPO_ROOT = APP_DIR.parents[1]                     # the repository root
@@ -552,7 +553,7 @@ def safe_piece(value):
     if not value or value.startswith("/") or "\\" in value or "\x00" in value or \
             any(part in ("", ".", "..") for part in value.split("/")):
         return None
-    if not safe_path(value + "/.castor-probe"):
+    if not safe_path(value + "/.castor-probe") or article_versions_path(value):
         return None
     target = sandbox_path(REPO_ROOT, value)
     if target is None or not (target / "article.md").is_file() or (target / "article.md").is_symlink():
@@ -731,6 +732,8 @@ def initialise_sandbox(piece):
         raise ValueError('offline-migration-needed')
     changes = {}
     for source in sorted(legacy.rglob("*")):
+        if versions_path(source.relative_to(legacy).as_posix()):
+            continue
         if source.is_symlink():
             raise ValueError("the legacy Files folder contains a symlink; migration waits")
         if not source.is_file():
@@ -867,13 +870,23 @@ def file_entry_for_sandbox(root, target, piece, content_type=None, thumbnail=Non
     return entry
 
 
+def versions_path(relative):
+    """The passage store is private to the Versions API, never a Files attachment."""
+    return str(relative or '').strip().split('/', 1)[0] == 'versions'
+
+
+def article_versions_path(path):
+    parts = Path(str(path or '').lstrip('/')).parts
+    return len(parts) >= 3 and parts[0] == 'articles' and parts[2] == 'versions'
+
+
 def sandbox_files(piece):
     """List the article folder, including empty folders and tracked ordering."""
     root = initialise_sandbox(piece)
     entries = []
     for target in sorted(root.rglob("*")):
         relative = target.relative_to(root).as_posix()
-        if relative == "drafts" or relative.startswith("drafts/"):
+        if relative == "drafts" or relative.startswith("drafts/") or versions_path(relative):
             continue
         if sandbox_path(root, relative) is None or target.name in (".order", ".gitkeep", ".files-migrated.json", IMPORT_RECORD):
             continue
@@ -888,12 +901,14 @@ def files_order(piece):
     root = initialise_sandbox(piece)
     order = {}
     for target in root.rglob(".order"):
-        if sandbox_path(root, target.relative_to(root).as_posix()) is None:
+        relative = target.relative_to(root).as_posix()
+        if versions_path(relative) or sandbox_path(root, relative) is None:
             continue
         try:
             values = json.loads(target.read_text("utf-8"))
             if isinstance(values, list) and all(isinstance(name, str) for name in values):
-                order["" if target.parent == root else target.parent.relative_to(root).as_posix()] = values
+                directory = "" if target.parent == root else target.parent.relative_to(root).as_posix()
+                order[directory] = values if directory else [name for name in values if not versions_path(name)]
         except (ValueError, OSError):
             continue
     return order
@@ -1364,6 +1379,20 @@ def comment_scalar(value):
     return value
 
 
+VERSION_DELETION_NOTE = re.compile(r'was on [A-Z]+, deleted')
+
+
+def passage_comment(values):
+    """Thread associations survive old complete-list saves, but never accept a bare stem."""
+    identifier, on = values.get('passage'), values.get('on')
+    if identifier is None and on is None:
+        return {}
+    if not passages.valid_id(identifier) or not (on == 'all' or
+            isinstance(on, list) and on and all(passages.valid_stem(stem) for stem in on) and len(on) == len(set(on))):
+        raise ValueError('A version thread needs its passage and a list of versions or all.')
+    return {'passage': identifier, 'on': on}
+
+
 MESSAGE_RE = re.compile(r"^\*\*(.+?)\*\*,\s*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?)(?:\s+\((.*?)\))?:\s*$")
 
 
@@ -1406,6 +1435,8 @@ def comment_document(target, text=None):
         if not match:
             continue
         key, value = match.group(2), comment_scalar(match.group(3))
+        if key == 'on' and isinstance(value, str) and value.startswith('['):
+            value = json.loads(value)
         if match.group(1) and in_anchor:
             anchor[key] = value
         elif not match.group(1):
@@ -1458,6 +1489,8 @@ def comment_document(target, text=None):
     thread = {
         "id": str(meta.get("thread") or ""),
         **comment_display_fields(meta),
+        **passage_comment(meta),
+        **({"statusRev": int(meta["status_rev"])} if str(meta.get("status_rev") or "").isdigit() else {}),
         "anchor": {
             "quote": str(anchor.get("quote") or ""),
             "prefix": str(anchor.get("prefix") or ""),
@@ -1474,7 +1507,7 @@ def comment_document(target, text=None):
         "replies": messages[1:],
         "done": raw_status != "open",
         "status": raw_status,
-        "note": note,
+        "note": str(meta.get('deleted_note') or note),
         "reanchoredFrom": str(anchor.get("reanchored_from") or ""),
         "refersTo": str(anchor.get("refers_to") or ""),
     }
@@ -1777,8 +1810,10 @@ def comment_action_projection(path, thread, who=None, events=None):
         slot = event.get("localSlot", event["slot"])
         if event["resultRev"] > slots.get(slot, {}).get("resultRev", 0): slots[slot] = event
     state = slots.get("status")
-    if state: thread.update(state["state"])
-    thread["statusActions"] = {"rev": state["resultRev"] if state else 0, "canResolve": bool(key)}
+    # A status set on a version comment (close, reopen, a version deleted) is newer than every
+    # article-comment status event up to statusRev: those older events never undo it.
+    if state and not thread.get('passage') and state["resultRev"] > int(thread.get("statusRev") or 0): thread.update(state["state"])
+    thread["statusActions"] = {"rev": state["resultRev"] if state else 0, "canResolve": bool(key and not thread.get('passage'))}
     for index, message in enumerate([thread] + thread["replies"]):
         ref = message.get("messageRef") or ("local-root:" + thread["id"] if index == 0 else "local-reply:" + str(message.get("id") or index))
         message["messageRef"] = ref
@@ -1807,7 +1842,8 @@ def comment_action_document(path, who, events=None):
     threads, receipts = [], []
     readable, held = comment_documents(piece_folder(path) / "review")
     targets = [document for _target, document in readable]
-    private_ids = {m.group(1): d["thread"]["id"] for d in targets for m in [DESCANT_SOURCE_RE.match(d["source"])] if m}
+    private_ids = {m.group(1): d["thread"]["id"] for d in targets if not d['thread'].get('passage')
+                   for m in [DESCANT_SOURCE_RE.match(d["source"])] if m}
     descant_ids = list(private_ids.keys())
     remote_map = {}
     shared_actions = None
@@ -1830,7 +1866,7 @@ def comment_action_document(path, who, events=None):
 
     for doc in targets:
         source = DESCANT_SOURCE_RE.match(doc["source"])
-        if source:
+        if source and not doc['thread'].get('passage'):
             # Shared actions have one revision authority. An unavailable Worker
             # cannot be replaced by an independent local CAS or an enabled UI.
             if remote_map is None or not SHARE.get("url") or not SHARE.get("ready"):
@@ -2131,6 +2167,8 @@ def search_article(path, folder, title, markdown, needle, private=True):
             thread = comment_document(target, raw)["thread"]
         except (OSError, UnicodeError, ValueError):
             continue
+        if thread.get('passage'):
+            continue  # Do not expose a private alternative in a comment hit's quote.
         rows = raw.splitlines()
         author, messages, at, said = None, [thread] + thread["replies"], -1, {}
         for n in range(frontmatter_end(rows) + 1, len(rows)):
@@ -2244,6 +2282,8 @@ def canonical_comment(thread, identifier, previous=None):
     return {
         **({"clientId": client_id} if client_id else {}),
         **comment_display_fields(previous or thread),
+        **passage_comment(previous if previous is not None else thread),
+        **({"statusRev": (previous or thread)["statusRev"]} if isinstance((previous or thread).get("statusRev"), int) else {}),
         **({key: (previous or thread)[key] for key in ("messageRef", "writer") if isinstance((previous or thread).get(key), str)}),
         "id": str(identifier),
         "anchor": {
@@ -2282,7 +2322,9 @@ def comment_place(value):
 
 
 def comment_quote(value):
-    return json.dumps(str(value or ""), ensure_ascii=False)
+    quoted = json.dumps(str(value or ""), ensure_ascii=False)
+    # The Markdown reader uses splitlines(), which also treats these as line breaks.
+    return re.sub(r'[\x85\u2028\u2029]', lambda match: '\\u%04x' % ord(match[0]), quoted)
 
 
 def comment_parts(value):
@@ -2326,6 +2368,9 @@ def render_comment(document, thread):
         *(["message_ref: %s" % comment_quote(thread["messageRef"])] if thread.get("messageRef") else []),
         *(["writer: %s" % comment_quote(thread["writer"])] if thread.get("writer") else []),
         *(["client_id: %s" % comment_quote(thread["clientId"])] if thread.get("clientId") else []),
+        *[key + ': ' + json.dumps(value, ensure_ascii=False) for key, value in passage_comment(thread).items()],
+        *(["status_rev: %d" % thread["statusRev"]] if isinstance(thread.get("statusRev"), int) and thread["statusRev"] > 0 else []),
+        *(['deleted_note: ' + comment_quote(thread['note'])] if VERSION_DELETION_NOTE.fullmatch(thread.get('note') or '') else []),
         "anchor:",
         "  quote: %s" % comment_quote(anchor.get("quote")),
         "  prefix: %s" % comment_quote(anchor.get("prefix")),
@@ -2346,7 +2391,7 @@ def render_comment(document, thread):
         lines.extend(["", document["preamble"]])
 
     lines.extend(message_lines(thread, thread["created"], first=True))
-    if thread.get("note"):
+    if thread.get("note") and not VERSION_DELETION_NOTE.fullmatch(thread['note']):
         lines.extend(["", "---", "", "_%s_" % thread["note"]])
     for reply in thread["replies"]:
         lines.extend(message_lines(reply, thread["created"]))
@@ -2372,6 +2417,584 @@ def message_lines(message, fallback_created, first=False):
             qualifier.append(message["basis"])
     suffix = " (%s)" % ", ".join(qualifier) if qualifier else ""
     return ["", "**%s**, %s%s:" % (message["author"], created, suffix), "", message["text"]]
+
+
+class PassageRefused(ValueError):
+    def __init__(self, code, error, **fields):
+        super().__init__(error)
+        self.code = code
+        self.payload = {'ok': False, 'error': error, **fields}
+
+
+def passage_text(value):
+    if not isinstance(value, str) or '\x00' in value:
+        raise ValueError('Passage text must be a Markdown string.')
+    value.encode('utf-8')  # refuse unpaired surrogates instead of saving replacement characters
+    return value
+
+
+def passage_now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+def passage_title(text):
+    return ' '.join(text.split())[:80].strip() or 'Passage'
+
+
+def passage_intersects(left, right):
+    a, b = left
+    c, d = right
+    return (a < d and c < b) or left == right
+
+
+def passage_blob(raw):
+    return hashlib.sha1(b'blob ' + str(len(raw)).encode() + b'\x00' + raw).hexdigest()
+
+
+class PassageStore:
+    """One article and its version files. Call with WRITE_LOCK held, after syncing."""
+
+    def __init__(self, path):
+        self.path = article_path(path) if isinstance(path, str) else None
+        if not self.path or not safe_piece(self.path.rsplit('/', 1)[0]):
+            raise PassageRefused(404, 'Choose an existing article.')
+        self.folder = piece_folder(self.path)
+        self.article = self.folder / 'article.md'
+        self.source = self.article.read_bytes().decode('utf-8')
+        self.body_start = len(draft_header(self.source))
+        self.root = self.safe('versions')
+        self.records = {}
+        self.changes = {}
+        self.saves = []
+        self._comments = None
+        if self.root.is_dir():
+            for folder in sorted(self.root.iterdir()):
+                identifier, sep, slug = folder.name.partition('-')
+                if not sep or not passages.valid_id(identifier) or not passages.SLUG.fullmatch(slug):
+                    continue
+                readme = self.safe(folder.name + '/README.md', versions=True)
+                if not readme.is_file():
+                    continue  # after dissolution, Git does not track the empty directory
+                record = passages.parse_passage(readme.read_bytes().decode('utf-8'))
+                if (record['id'], record['slug']) != (identifier, slug) or identifier in self.records:
+                    raise ValueError('Passage folders must have unique numbers and match their README.')
+                versions = []
+                for entry in folder.glob('*.md'):
+                    if not passages.valid_stem(entry.stem):
+                        continue
+                    target = self.safe(folder.name + '/' + entry.name, versions=True)
+                    raw = target.read_bytes()
+                    versions.append(dict(passages.parse_version(raw.decode('utf-8')), stem=entry.stem, sha=passage_blob(raw)))
+                if not any(item['stem'] == record['kept'] for item in versions):
+                    raise ValueError('Passage ' + identifier + ' is missing its kept version file.')
+                span = passages.resolve(self.source, record['anchor'])
+                record.update(folder=folder.relative_to(REPO_ROOT).as_posix(), versions=passages.lettered(versions),
+                              span=span if span and span[0] >= self.body_start else None)
+                self.records[identifier] = record
+
+    def safe(self, relative, versions=False):
+        target = sandbox_path(self.folder, 'versions/' + relative if versions else relative)
+        if target is None:
+            raise PassageRefused(403, 'That passage or review file leaves the article folder.')
+        return target
+
+    def review(self, writing=False):
+        if self._comments is None:
+            self._comments = comment_documents(self.safe('review'))
+        documents, held = self._comments
+        if writing and held:
+            raise PassageRefused(409, 'A review file is held. Repair it before moving passage comments.')
+        return documents, held
+
+    def live_version(self, record, version):
+        if version['stem'] != record['kept'] or record['span'] is None:
+            return version
+        start, end = record['span']
+        return self.with_words(version, self.source[start:end], 'h')
+
+    def payload(self):
+        log = git('log', '-1', '--format=%H', '--', self.path)
+        if log.returncode:
+            raise ValueError('Git could not read the article revision.')
+        records = []
+        for record in sorted(self.records.values(), key=lambda item: int(item['id'])):
+            span = record['span']
+            versions = []
+            for version in record['versions']:
+                live = self.live_version(record, version)
+                versions.append(dict(live, kind=passages.kind(live['by'])))
+            records.append(dict(record, versions=versions, span=None if span is None else dict(zip(
+                ('start', 'end'), [passages.utf16_offset(self.source, pos) for pos in span]))))
+        threads = [thread for thread in comment_projected_threads(self.path) if thread.get('passage')]
+        return with_comment_credit(self.path, {'path': self.path, 'articleSha': log.stdout.strip(),
+                                               'passages': records, 'threads': threads})
+
+    @staticmethod
+    def with_words(version, text, writer):
+        credit = version['credit'] if version['text'] == text else passages.recredit(
+            version['text'], version['credit'], passages.credit_class(version['by']), text, writer)
+        return dict(version, text=text, credit=credit)
+
+    def record(self, identifier):
+        if not passages.valid_id(identifier) or identifier not in self.records:
+            raise PassageRefused(404, 'There is no such passage in this article.')
+        return self.records[identifier]
+
+    @staticmethod
+    def variant(record, stem):
+        found = next((version for version in record['versions'] if version['stem'] == stem), None)
+        if found is None:
+            raise PassageRefused(404, 'There is no such version in this passage.')
+        return found
+
+    def article_base(self, base):
+        if not draft_current(self.path, base):
+            raise PassageRefused(409, 'The article changed. Open the passage again.', conflict=True)
+
+    def writer_span(self, record, body):
+        """The passage as the writer sees it in the saved article: Keep and fork-kept send its span and
+        words, so a stale README anchor (whose old wording may still appear elsewhere) never decides
+        where the article is spliced."""
+        if 'start' not in body and 'end' not in body and 'quote' not in body:
+            return
+        try:
+            start = passages.source_index(self.source, body.get('start'))
+            end = passages.source_index(self.source, body.get('end'))
+        except ValueError as error:
+            raise PassageRefused(409, str(error), conflict=True)
+        if end < start or start < self.body_start or not isinstance(body.get('quote'), str):
+            raise PassageRefused(409, 'Choose the passage again.', conflict=True)
+        if passage_text(body.get('quote')) != self.source[start:end]:
+            raise PassageRefused(409, 'The words no longer match the passage. Open it again.', conflict=True)
+        record['span'] = (start, end)
+
+    def span(self, record):
+        span = record['span']
+        if span is None:
+            raise PassageRefused(409, 'This passage lost its place in the article.', conflict=True, passage=record['id'])
+        self.check_overlap(span, except_id=record['id'])
+        return span
+
+    def check_overlap(self, span, except_id=None):
+        for record in self.records.values():
+            other = record['span']
+            if record['id'] == except_id or other is None:
+                continue
+            if span == other and except_id is None:
+                return record
+            if passage_intersects(span, other):
+                raise PassageRefused(409, 'The selection overlaps passage ' + record['id'] + '.', passage=record['id'])
+        return None
+
+    def check_clean(self, target):
+        rel = target.relative_to(REPO_ROOT).as_posix()
+        disk = target.read_bytes() if target.is_file() else None
+        if disk != agent_interface.recorded_bytes(_agent_app(), target):
+            raise PassageRefused(409, 'A passage or review file has local changes. Record them first.', conflict=True)
+        return rel, disk
+
+    def put(self, target, text, writing=False):
+        rel, _ = self.check_clean(target)
+        self.changes[target] = text.encode('utf-8') if text is not None else None
+        if writing and text is not None:
+            self.saves.append(rel)
+
+    def readme(self, record, remove=False):
+        target = self.safe(record['folder'].rsplit('/', 1)[-1] + '/README.md', versions=True)
+        self.put(target, None if remove else passages.render_passage(record))
+
+    def version_target(self, record, stem):
+        return self.safe(record['folder'].rsplit('/', 1)[-1] + '/' + stem + '.md', versions=True)
+
+    def write_version(self, record, version, remove=False):
+        self.put(self.version_target(record, version['stem']), None if remove else passages.render_version(version), writing=True)
+
+    def deleted_paths(self, path):
+        result = git('log', '--diff-filter=D', '--no-renames', '--format=', '--name-only', '-z', '--', path)
+        if result.returncode:
+            raise ValueError('Git could not read earlier passage names.')
+        return {name for name in result.stdout.split('\x00') if name}
+
+    def new_version(self, record, by, text, origin=None):
+        stamp = passage_now()
+        author = re.sub(r'[^a-z0-9]+', '-', by.split(', for ', 1)[0].lower()).strip('-')[:80].rstrip('-')
+        name = stamp[:10] + '-' + author
+        deleted = self.deleted_paths(record['folder'])
+        for number in range(1, len(record['versions']) + len(self.changes) + len(deleted) + 2):
+            stem = name + ('' if number == 1 else '-' + str(number))
+            target = self.version_target(record, stem)
+            if not target.exists() and target not in self.changes and target.relative_to(REPO_ROOT).as_posix() not in deleted:
+                break
+        else:
+            raise ValueError('There is no free filename for this version.')
+        credit = '' if origin is None else passages.recredit(origin['text'], origin['credit'], passages.credit_class(origin['by']),
+                                                           text, passages.credit_class(by))
+        version = {'stem': stem, 'by': by, 'created': stamp, 'text': text, 'credit': credit,
+                   'from': origin['stem'] if origin else ''}
+        self.write_version(record, version)
+        return stem
+
+    def add(self, record, body, by):
+        origin = None
+        if 'from' in body or 'text' not in body:
+            version = self.variant(record, body.get('from', record['kept']))
+            if version['stem'] == record['kept']:
+                self.span(record)  # a stale kept snapshot is not the text being copied
+            origin = self.live_version(record, version)
+        text = passage_text(body['text']) if 'text' in body else origin['text']
+        return self.new_version(record, by, text, origin)
+
+    def create(self, span, body, who, by):
+        start, end = span
+        if start < self.body_start or end <= start or not self.source[start:end].strip():
+            raise ValueError('Select some words in the article body, outside its front matter.')
+        record = self.check_overlap(span)
+        if record:
+            return record['id'], self.add(record, body, by)
+        anchor = passages.make_anchor(self.source, start, end)
+        title = passage_title(anchor['quote'])
+        slug = comment_slug(title)
+        deleted = self.deleted_paths(self.root.relative_to(REPO_ROOT).as_posix())
+        names = [entry.name for entry in self.root.iterdir()] if self.root.is_dir() else []
+        names.extend(Path(path).parent.name for path in deleted if path.endswith('/README.md'))
+        identifier = '%03d' % (1 + max((int(name.split('-', 1)[0]) for name in names
+                                       if passages.valid_id(name.split('-', 1)[0])), default=0))
+        folder = self.safe(identifier + '-' + slug, versions=True).relative_to(REPO_ROOT).as_posix()
+        record = dict(id=identifier, slug=slug, title=title, created=passage_now(), anchor=anchor,
+                      choices=[], folder=folder, versions=[])
+        record['kept'] = self.new_version(record, who, anchor['quote'])
+        if 'text' in body:
+            stem = self.new_version(record, by, passage_text(body['text']))
+        else:
+            stem = self.new_version(record, by, anchor['quote'],
+                                    dict(stem=record['kept'], by=who, text=anchor['quote'], credit=''))
+        self.readme(record)
+        return identifier, stem
+
+    def choice(self, record, who, kind, a, b=''):
+        record['choices'] = record['choices'] + [dict(at=passage_now(), who=who, kind=kind, a=a, b=b)]
+
+    def write_thread(self, target, document, thread):
+        if self.safe('review/' + target.name) != target:
+            raise PassageRefused(403, 'That review file leaves the article folder.')
+        text = render_comment(document, thread)
+        parsed = comment_document(target, text)['thread']
+        if any(parsed.get(key) != thread.get(key) for key in ('text', 'replies', 'note', 'status', 'passage', 'on')):
+            raise ValueError('The comment would not read back as written.')
+        self.put(target, text)
+        return parsed
+
+    @staticmethod
+    def ordinary(thread, anchor=None):
+        result = {key: value for key, value in thread.items() if key not in ('passage', 'on')}
+        if anchor is not None:
+            result['anchor'] = dict(anchor, blockText='', version='')
+        return result
+
+    def move_threads(self, record, outgoing, incoming, span, revised):
+        start, end = span
+        anchor = record['anchor']
+        events = comment_action_events(self.path, committed_only=True)
+        for target, doc in self.review(writing=True)[0]:
+            thread = doc['thread']
+            on = thread.get('on')
+            if thread.get('passage') == record['id'] and on == [incoming]:
+                # Preserve a precise original quote when it is still within the incoming words.
+                local = passages.resolve(anchor['quote'], {key: thread['anchor'][key] for key in passages.ANCHOR_KEYS})
+                place = passages.make_anchor(revised, start + local[0], start + local[1]) if local else anchor
+                self.write_thread(target, doc, self.ordinary(thread, place))
+            elif thread.get('passage') == record['id'] and (on == 'all' or len(on) > 1):
+                self.write_thread(target, doc, dict(thread, anchor=dict(anchor, blockText='', version='')))
+            elif not on and thread['anchor']['quote'] in self.source[start:end] and thread['anchor']['quote'] and \
+                    not comment_action_projection(self.path, thread, events=events)['done']:
+                at = passages.resolve(self.source, {key: thread['anchor'][key] for key in passages.ANCHOR_KEYS})
+                if at and start <= at[0] < at[1] <= end:
+                    self.write_thread(target, doc, dict(thread, passage=record['id'], on=[outgoing], status='open', done=False))
+
+    def switch(self, record, body, who, fork=False):
+        if self.path in LOCKED_PIECES:
+            raise PassageRefused(423, 'The article is locked by another writer.')
+        self.article_base(body.get('articleBase'))
+        self.writer_span(record, body)
+        start, end = self.span(record)
+        outgoing = record['kept']
+        old = self.live_version(record, self.variant(record, outgoing))
+        if fork:
+            if passage_text(body.get('text')) != old['text']:
+                raise PassageRefused(409, 'The words no longer match the kept passage.', conflict=True)
+            incoming = self.new_version(record, who, old['text'], old)
+        else:
+            chosen = self.variant(record, body.get('stem'))
+            incoming = chosen['stem']
+            if incoming == outgoing:
+                return incoming
+            self.check_clean(self.version_target(record, incoming))
+            if chosen['hidden'] or chosen['archived']:
+                self.write_version(record, dict(chosen, hidden=False, archived=False))
+            revised = draft_splice(self.source, passages.utf16_offset(self.source, start),
+                                   passages.utf16_offset(self.source, end), chosen['text'])
+            record['anchor'] = passages.make_anchor(revised, start, start + len(chosen['text']))
+            self.move_threads(record, outgoing, incoming, (start, end), revised)
+            self.put(self.article, revised, writing=True)
+        self.write_version(record, old)
+        record['kept'] = incoming
+        if fork:
+            record['anchor'] = passages.make_anchor(self.source, start, end)
+        else:
+            self.choice(record, who, 'kept', incoming)
+        self.readme(record)
+        return incoming
+
+    def delete(self, record, version):
+        self.write_version(record, version, remove=True)
+        remaining = [v for v in record['versions'] if v['stem'] != version['stem']]
+        dissolve = len(remaining) == 1 and not remaining[0]['archived']
+        if dissolve:
+            self.readme(record, remove=True)
+            self.write_version(record, remaining[0], remove=True)
+        for target, doc in self.review(writing=True)[0]:
+            thread = doc['thread']
+            if thread.get('passage') != record['id']:
+                continue
+            on = thread['on']
+            stem = version['stem']
+            if on == 'all':
+                if dissolve:
+                    self.write_thread(target, doc, self.ordinary(thread))
+            elif on == [stem]:
+                closed = dict(thread, status='done', done=True, note='was on ' + version['letter'] + ', deleted',
+                              statusRev=self.status_rev(thread['id']))
+                # A passage that dissolves leaves no versions to show it with: it reads as a closed comment.
+                self.write_thread(target, doc, self.ordinary(closed) if dissolve else closed)
+            elif stem in on or dissolve and on == [record['kept']]:
+                keep = [item for item in on if item != stem]
+                changed = dict(thread, on=keep)
+                if len(keep) == 1:
+                    anchor = passages.make_anchor(self.source, *record['span']) if record['span'] is not None else record['anchor']
+                    kept = self.live_version(record, self.variant(record, keep[0]))
+                    changed['anchor'] = dict(anchor, quote=kept['text'], blockText='', version='')
+                if dissolve and keep == [record['kept']]:
+                    changed = self.ordinary(changed)
+                self.write_thread(target, doc, changed)
+
+    def undelete(self, commit):
+        if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-f]{40}', commit):
+            raise ValueError('Choose the exact deletion commit to undo.')
+        if git('merge-base', '--is-ancestor', commit, 'HEAD').returncode:
+            raise PassageRefused(409, 'That delete is not in this article’s current history.', conflict=True)
+        result = git('show', '-s', '--format=%P%n%B', commit)
+        parents, _, message = result.stdout.partition('\n')
+        match = re.search(r'^Passage: ([0-9]{3,})$', message, re.M)
+        if result.returncode or len(parents.split()) != 1 or not match or 'Passage-Action: delete' not in message.splitlines():
+            raise ValueError('Only a passage version deletion can be undone here.')
+        identifier = match[1]
+        listing = git('diff-tree', '--no-commit-id', '--no-renames', '--name-only', '-r', '-z', commit)
+        names = list(filter(None, listing.stdout.split('\x00')))
+        prefix = self.folder.relative_to(REPO_ROOT).as_posix() + '/'
+        permitted = re.compile(re.escape(prefix) + r'(?:versions/' + identifier + r'-[a-z0-9-]+/[^/]+\.md|review/[0-9]+-[^/]+\.md)')
+        if listing.returncode or not names or not all(permitted.fullmatch(name) for name in names):
+            raise PassageRefused(409, 'That delete changed files outside this article’s passage.', conflict=True)
+        since = git('log', '--full-history', '--format=%H', commit + '..HEAD', '--', *names)
+        if since.returncode or since.stdout.strip():
+            raise PassageRefused(409, 'A file changed after the delete. Its previous words stay in history.', conflict=True)
+        for name in names:
+            target = self.safe(name[len(prefix):])
+            self.check_clean(target)
+            raw = git_blob(name, commit=parents)
+            if raw.returncode:
+                raise ValueError('Git could not recover the file that the delete changed.')
+            if target.name == 'README.md' and name.startswith(prefix + 'versions/'):
+                span = passages.resolve(self.source, passages.parse_passage(raw.stdout.decode('utf-8'))['anchor'])
+                if span:
+                    self.check_overlap(span, except_id=identifier)
+            self.changes[target] = raw.stdout
+            if name.startswith(prefix + 'versions/') and passages.valid_stem(target.stem):
+                self.saves.append(name)
+        return identifier
+
+    @staticmethod
+    def comment_text(body):
+        text = passage_text(body.get('text')).strip()
+        if not text or len(text) > 30_000 or any(MESSAGE_RE.match(line) for line in text.splitlines()):
+            raise ValueError('Write a comment of up to 30,000 characters, without a comment signature.')
+        return text
+
+    def comment(self, record, body, who):
+        on = body.get('on')
+        fields = passage_comment({'passage': record['id'], 'on': on})
+        single = self.variant(record, on[0]) if on != 'all' and len(on) == 1 else None
+        if isinstance(on, list):
+            for stem in on:
+                self.variant(record, stem)
+        span = record['span']
+        anchor = passages.make_anchor(self.source, *span) if span is not None else record['anchor']
+        if single:
+            anchor = dict(anchor, quote=self.live_version(record, single)['text'])
+        text = self.comment_text(body)
+        documents, held = self.review()
+        highest = max([int(doc['thread']['id']) for _, doc in documents] + [int(key) for key in held] or [0])
+        identifier = '%03d' % (highest + 1)
+        slug = comment_slug(text)
+        thread = canonical_comment(dict(fields, anchor=anchor, text=text, author=AUTHORS[who].split('<', 1)[0].strip(),
+                                        by='human', writer='founder:' + who, messageRef='froot:' + identifier), identifier)
+        target = self.safe('review/' + identifier + '-' + slug + '.md')
+        return self.write_thread(target, {'slug': slug, 'source': 'castor-writing-app'}, thread)
+
+    def status_rev(self, thread_id):
+        """The newest article-comment status event for a thread: a status set here supersedes it."""
+        revs = [e.get('resultRev', 0) for e in comment_action_events(self.path, committed_only=True)
+                if e.get('localThreadId', e.get('threadId')) == thread_id and e.get('localSlot', e.get('slot')) == 'status']
+        return max(revs or [0])
+
+    def thread_action(self, action, body, who):
+        for target, doc in self.review()[0]:
+            thread = doc['thread']
+            if thread['id'] != body.get('thread') or not thread.get('passage'):
+                continue
+            if action == 'reply':
+                replies = thread['replies']
+                message = dict(text=self.comment_text(body), by='human', author=AUTHORS[who].split('<', 1)[0].strip(),
+                               created=passage_now(), writer='founder:' + who,
+                               messageRef='freply:' + thread['id'] + ':' + str(len(replies)), basis='', offer=None)
+                thread = dict(thread, replies=replies + [message])
+            else:
+                if action == 'reopen' and VERSION_DELETION_NOTE.fullmatch(thread.get('note') or ''):
+                    raise PassageRefused(409, 'Restore the version before reopening this comment.')
+                thread = dict(thread, done=action == 'close', status='done' if action == 'close' else 'open',
+                              statusRev=self.status_rev(thread['id']))
+            return thread['passage'], self.write_thread(target, doc, thread)
+        raise PassageRefused(404, 'There is no such version comment in this article.')
+
+    def anchor(self, record, body):
+        self.article_base(body.get('articleBase'))
+        anchor = {key: passage_text(body.get(key)) for key in passages.ANCHOR_KEYS}
+        if any(len(anchor[key]) > passages.CONTEXT for key in ('prefix', 'suffix')):
+            raise ValueError('Anchor context is limited to 64 characters on each side.')
+        if anchor == record['anchor']:
+            return
+        span = passages.resolve(self.source, anchor)
+        if span is None or span[0] < self.body_start:
+            raise PassageRefused(409, 'The proposed passage anchor is not at a unique place.', conflict=True)
+        actual = passages.make_anchor(self.source, *span)
+        if actual['quote'] != anchor['quote'] or not actual['prefix'].endswith(anchor['prefix']) or not actual['suffix'].startswith(anchor['suffix']):
+            raise PassageRefused(409, 'The proposed passage anchor does not match the article.', conflict=True)
+        self.check_overlap(span, except_id=record['id'])
+        record['anchor'] = anchor
+        self.readme(record)
+
+    def founder_action(self, body, who):
+        action = body.get('action')
+        fields = {}
+        if action == 'create':
+            self.article_base(body.get('articleBase'))
+            span = tuple(passages.source_index(self.source, body.get(key)) for key in ('start', 'end'))
+            identifier, fields['stem'] = self.create(span, body, who, who)
+        elif action == 'undelete':
+            identifier = self.undelete(body.get('commit'))
+        elif action in ('reply', 'close', 'reopen'):
+            identifier, fields['thread'] = self.thread_action(action, body, who)
+        elif action in ('add', 'edit', 'keep', 'fork-kept', 'hide', 'archive', 'delete', 'choice', 'anchor', 'comment'):
+            record = self.record(body.get('passage'))
+            identifier = record['id']
+            if action == 'add':
+                fields['stem'] = self.add(record, body, who)
+            elif action in ('keep', 'fork-kept'):
+                fields['stem'] = self.switch(record, body, who, fork=action == 'fork-kept')
+            elif action in ('edit', 'hide', 'archive', 'delete'):
+                version = self.variant(record, body.get('stem'))
+                if version['stem'] == record['kept']:
+                    raise PassageRefused(409, 'The kept words are in the article; choose another version.')
+                if action == 'edit':
+                    if body.get('base') != version['sha']:
+                        raise PassageRefused(409, 'This version changed. Save your words as a new version instead.', conflict=True)
+                    self.write_version(record, self.with_words(version, passage_text(body.get('text')), 'h'))
+                elif action == 'delete':
+                    self.delete(record, version)
+                else:
+                    flag = 'hidden' if action == 'hide' else 'archived'
+                    if type(body.get(flag)) is not bool:
+                        raise ValueError(flag + ' must be true or false.')
+                    self.write_version(record, dict(version, **{flag: body[flag]}))
+            elif action == 'choice':
+                a = self.variant(record, body.get('a'))['stem']
+                b = self.variant(record, body.get('b'))['stem']
+                winner = body.get('winner')
+                if a == b or winner not in (a, b, 'same'):
+                    raise ValueError('Choose one of two different versions, or same.')
+                self.choice(record, who, 'same' if winner == 'same' else 'over', b if winner == b else a, a if winner == b else b)
+                self.readme(record)
+            elif action == 'anchor':
+                self.anchor(record, body)
+            else:
+                fields['thread'] = self.comment(record, body, who)
+        else:
+            raise ValueError('Unknown passage version action.')
+        why = body.get('why') if action == 'keep' else None
+        extra = ['Passage-Why: ' + ' '.join(passage_text(why).split())[:500]] if why else []
+        sha = self.commit(identifier, action, who, extra=extra)
+        if action == 'delete':
+            fields['undo'] = sha
+        return self.answer(identifier, sha, **fields)
+
+    def agent_action(self, body, who, actor, basis):
+        if set(body) - {'path', 'quote', 'passage', 'text', 'actor', 'principal', 'basis', 'model', 'request_id'} or \
+                ('quote' in body) == ('passage' in body):
+            raise ValueError('Give either a quote or a passage. Agents can only add versions.')
+        text = passage_text(body.get('text'))
+        key = hashlib.sha256(body['request_id'].encode()).hexdigest()
+        identity = [actor, who, basis, body.get('quote'), body.get('passage'), text]
+        fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        tag = 'Passage-Request: ' + key + ' '
+        history = git('log', '-1', '--format=%H%n%B', '--fixed-strings', '--grep=' + tag, '--',
+                      self.root.relative_to(REPO_ROOT).as_posix())
+        if history.returncode:
+            raise ValueError('Git could not check the agent request history.')
+        if history.stdout:
+            sha, _, message = history.stdout.partition('\n')
+            match = re.search(r'^Passage: ([0-9]{3,})$', message, re.M)
+            receipt = next((line[len(tag):].split() for line in message.splitlines() if line.startswith(tag)), [])
+            if not match or len(receipt) != 2 or receipt[0] != fingerprint:
+                raise PassageRefused(409, 'This request_id already holds different words, target or attribution.', reason='request-conflict')
+            return self.answer(match[1], sha, stem=receipt[1])
+        status = git('status', '--porcelain', '--untracked-files=all', '--', self.root.relative_to(REPO_ROOT).as_posix())
+        if status.returncode or status.stdout:
+            # A stopped process may have left proposal bytes without committing their receipt.
+            # Never duplicate those words or claim they landed; let the writer recover them first.
+            raise PassageRefused(409, 'The passage folder has retained changes. Record them before proposing another version.', conflict=True)
+        by = actor + ', for ' + who
+        if 'passage' in body:
+            record = self.record(body['passage'])
+            identifier, stem = record['id'], self.add(record, {'text': text}, by)
+        else:
+            quote = passage_text(body.get('quote'))
+            if not quote.strip():
+                raise ValueError('Quote the exact words to propose a version for.')
+            first = self.source.find(quote)
+            if first < self.body_start or self.source.find(quote, first + 1) != -1:
+                raise ValueError('Quote must occur exactly once, in the article body.')
+            head = git('log', '-1', '--format=%H', '--', self.path).stdout.strip()
+            self.article_base(head)
+            identifier, stem = self.create((first, first + len(quote)), {'text': text}, who, by)
+        sha = self.commit(identifier, 'propose', who, actor=actor, basis=basis, extra=[tag + fingerprint + ' ' + stem])
+        return self.answer(identifier, sha, stem=stem)
+
+    def commit(self, identifier, action, who, actor='human', basis='instruction', extra=()):
+        if not self.changes:
+            return git('rev-parse', 'HEAD').stdout.strip()
+        trailers = '\n'.join([f'Principal: {who}', f'Actor: {actor}', f'Basis: {basis}',
+                              f'Passage: {identifier}', f'Passage-Action: {action}', *extra])
+        try:
+            return commit_files(self.changes, action.capitalize() + ' passage version in ' + self.folder.name,
+                                writing_session(who), trailers=trailers, writing_save=self.saves)
+        except ValueError as error:
+            raise PassageRefused(422, str(error)) from error
+
+    def answer(self, identifier, sha, **fields):
+        return {'ok': True, 'sha': sha, 'passage': identifier, **fields, 'versions': PassageStore(self.path).payload()}
+
+
+def passage_versions(path):
+    return PassageStore(path).payload()
 
 
 def protected_frontmatter(markdown):
@@ -2933,6 +3556,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.reply(200, {"role": "founder"})
         if route == "/api/drafts":
             return self.api_drafts_get()
+        if route == "/api/versions":
+            return self.api_versions_get()
         if route == "/api/piece":
             return self.api_piece()
         if route == "/api/piece/live":
@@ -3001,6 +3626,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         route = urlparse(self.path or "").path
+        if route in ('/api/versions', '/api/agent/version'):
+            if self.cross_site_refused():
+                return None
+            sync_pull(force=True)
+            return self.api_versions_write() if route == '/api/versions' else self.api_agent_version()
         if route in ("/api/piece", "/api/comments", "/api/comments/action", "/api/drafts", "/api/agent/comment", "/api/agent/batch", "/api/mentions/read", "/api/pieces/new", "/api/import") or route.startswith("/api/files/"):
             sync_pull(force=True)
         if route == "/api/publication/publish":
@@ -3472,7 +4102,7 @@ class Handler(SimpleHTTPRequestHandler):
     def api_piece(self):
         """The piece as the repository holds it now, with its real saves."""
         path = safe_path((self.query().get("path") or [""])[0])
-        if not path or not self.may_read(path):
+        if not path or article_versions_path(path) or not self.may_read(path):
             return self.reply(403, {"error": "that path is not readable through this server"})
         if "/drafts/" in path and not draft_path(path):
             return self.reply(403, {"error": "that draft path is not readable"})
@@ -3873,6 +4503,45 @@ class Handler(SimpleHTTPRequestHandler):
         return self.reply(200, {"ok": True, "sha": sha, "path": article, "variant": chosen,
                                 "kept": draft_entry(kept_path), "removed": path if target in changes else None})
 
+    def api_versions_get(self):
+        path = (self.query().get('path') or [''])[0]
+        try:
+            with WRITE_LOCK:
+                payload = passage_versions(path)
+            return self.reply(200, payload)
+        except PassageRefused as refusal:
+            return self.reply(refusal.code, refusal.payload)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            return self.reply(422, {'ok': False, 'error': said('The passage files could not be read.', error)})
+
+    def version_write(self, agent=False):
+        try:
+            body, why = self.json_body()
+            if why or not isinstance(body, dict):
+                raise ValueError(why or 'The body must be one version action.')
+            if agent:
+                who, actor, basis = agent_interface.version_attribution(_agent_app(), body)
+            else:
+                who = body.get('who')
+                if who not in FOUNDERS:
+                    raise ValueError('Choose who is writing.')
+            with WRITE_LOCK:
+                store = PassageStore(body.get('path'))
+                answer = store.agent_action(body, who, actor, basis) if agent else store.founder_action(body, who)
+            return self.reply(200, answer)
+        except PassageRefused as refusal:
+            return self.reply(refusal.code, refusal.payload)
+        except ValueError as error:
+            return self.reply(400, {'ok': False, 'error': str(error)[:800]})
+        except (OSError, subprocess.SubprocessError) as error:
+            return self.reply(422, {'ok': False, 'error': said('The server could not record the passage change.', error)})
+
+    def api_versions_write(self):
+        return self.version_write()
+
+    def api_agent_version(self):
+        return self.version_write(agent=True)
+
     def api_agent_get(self):
         try:
             with COMMENTS_LOCK:
@@ -3956,9 +4625,13 @@ class Handler(SimpleHTTPRequestHandler):
                     who = (self.query().get("who") or [""])[0]
                     if who not in FOUNDERS: return self.reply(403, {"ok": False, "reason": "writer-unconfirmed"})
                     return self.reply(200, with_comment_credit(path, comment_action_document(path, who)))
-                return self.reply(200, with_comment_credit(path, comment_projected_threads(path)))
+                return self.reply(200, with_comment_credit(path, self.visible_comment_threads(path)))
         except (OSError, UnicodeError, ValueError) as error:
             return self.reply(422, {"error": "a review thread could not be parsed: " + str(error)[:200]})
+
+    def visible_comment_threads(self, path, events=None):
+        threads = comment_projected_threads(path, events=events)
+        return [thread for thread in threads if not thread.get('passage')] if isinstance(self, ReviewerHandler) else threads
 
     def api_comment_action(self):
         raw = self.read_body()
@@ -3985,6 +4658,8 @@ class Handler(SimpleHTTPRequestHandler):
                     "error": "Comment %s cannot be changed now: %s." % (body["threadId"], hold["why"])})
             doc = next((document for _target, document in readable if document["thread"]["id"] == body.get("threadId")), None)
             if not doc: return self.reply(403, {"ok": False, "reason": "not-allowed"})
+            if doc['thread'].get('passage'):
+                return self.reply(403, {'ok': False, 'reason': 'version-thread', 'error': 'Use the passage to change this thread.'})
             shared = DESCANT_SOURCE_RE.match(doc["source"])
             if shared:
                 if not SHARE.get("url") or not SHARE.get("ready"): return self.reply(503, {"ok": False, "reason": "shared-authority-unavailable"})
@@ -4148,6 +4823,8 @@ class Handler(SimpleHTTPRequestHandler):
                 if previous_document is None:
                     highest += 1
                     identifier = "%03d" % highest
+                    if submitted.get('passage') is not None or submitted.get('on') is not None:
+                        raise CommentRefused(403, 'version-thread', 'Start version comments on their passage.')
                     thread = self.comment_thread(submitted, identifier)
                     slug = comment_slug(thread["text"])
                     document = {"thread": thread, "slug": slug,
@@ -4159,6 +4836,8 @@ class Handler(SimpleHTTPRequestHandler):
                     continue
                 previous = previous_document["thread"]
                 if isinstance(self, ReviewerHandler):
+                    if previous.get('passage'):
+                        raise CommentRefused(403, 'not-shared', 'That comment is not shared with you.')
                     thread = self.comment_thread(submitted, raw_id, previous,
                         projected=comment_action_projection(path, previous, events=events))
                 else:
@@ -4182,7 +4861,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not changes:
                 # Append receipts must carry the same actor-bound controls as a
                 # read. Polling deliberately pauses while another edit is open.
-                document = comment_action_document(path, str(self._comment_actor).strip().lower(), events=events) if self._comment_actor else {"threads": comment_projected_threads(path, events=events), "held": comment_held_list(held)}
+                document = comment_action_document(path, str(self._comment_actor).strip().lower(), events=events) if self._comment_actor else {"threads": self.visible_comment_threads(path, events=events), "held": comment_held_list(held)}
                 return self.reply(200, with_comment_credit(path, dict(document, ok=True, changed=0, refused=refused)))
 
             written = []
@@ -4228,7 +4907,7 @@ class Handler(SimpleHTTPRequestHandler):
 
             # Never return the validation snapshot after a commit/push/rebase.
             events = comment_action_events(path, committed_only=True)
-            document = comment_action_document(path, str(self._comment_actor).strip().lower(), events=events) if self._comment_actor else {"threads": comment_projected_threads(path, events=events), "held": comment_held_list(held)}
+            document = comment_action_document(path, str(self._comment_actor).strip().lower(), events=events) if self._comment_actor else {"threads": self.visible_comment_threads(path, events=events), "held": comment_held_list(held)}
             return self.reply(200, with_comment_credit(path, dict(document, ok=True, changed=len(changes), refused=refused,
                                        sha=git("rev-parse", "HEAD").stdout.strip())))
         except CommentRefused as refused:
@@ -4504,8 +5183,11 @@ class Handler(SimpleHTTPRequestHandler):
         if not piece:
             return self.reply(403, {"error": "that piece folder is outside the files sandbox source"})
         with FILES_LOCK:
+            relative = (q.get('path') or [''])[0]
+            if versions_path(relative):
+                return self.reply(403, {'error': 'Passage versions are not Files attachments.'})
             root = initialise_sandbox(piece)
-            target = sandbox_path(root, (q.get("path") or [""])[0])
+            target = sandbox_path(root, relative)
             if target is None:
                 return self.reply(403, {"error": "that file path leaves the piece folder"})
             if not target.is_file():
@@ -4644,8 +5326,11 @@ class Handler(SimpleHTTPRequestHandler):
         with FILES_LOCK:
             root = initialise_sandbox(body["piece"])
             parent_text = str(body.get("parent") or "")
+            relative = "/".join(filter(None, (parent_text, name)))
+            if versions_path(relative):
+                return self.reply(403, {'error': 'The passage versions folder is reserved.'})
             parent = sandbox_path(root, parent_text, allow_root=True)
-            target = sandbox_path(root, "/".join(filter(None, (parent_text, name))))
+            target = sandbox_path(root, relative)
             if parent is None or target is None:
                 return self.reply(403, {"error": "that path leaves the piece folder"})
             if not parent.exists() or not parent.is_dir():
@@ -4664,6 +5349,8 @@ class Handler(SimpleHTTPRequestHandler):
         if error:
             return self.reply(*error)
         with FILES_LOCK:
+            if versions_path(body.get('source')) or versions_path(body.get('destination')):
+                return self.reply(403, {'error': 'The passage versions folder is reserved.'})
             root = initialise_sandbox(body["piece"])
             source = sandbox_path(root, body.get("source"))
             group = str(body.get("group") or "").strip().lower()
@@ -4728,6 +5415,10 @@ class Handler(SimpleHTTPRequestHandler):
         with FILES_LOCK:
             root = initialise_sandbox(body["piece"])
             folder_text = str(body.get("folder") or "")
+            if versions_path(folder_text):
+                return self.reply(403, {'error': 'The passage versions folder is reserved.'})
+            if not folder_text:
+                order = [name for name in order if not versions_path(name)]
             folder = sandbox_path(root, folder_text, allow_root=True)
             if folder is None:
                 return self.reply(403, {"error": "that order file leaves the piece folder"})
@@ -5270,7 +5961,7 @@ def descant_threads(path):
         except (OSError, UnicodeError, ValueError):
             continue
         found = DESCANT_SOURCE_RE.match(document["source"])
-        if found:
+        if found and not document['thread'].get('passage'):
             out.append({"descant": found.group(1), "thread": document["thread"]})
     return out
 

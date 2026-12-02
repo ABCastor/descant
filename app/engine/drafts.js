@@ -696,7 +696,7 @@
     screen.appendChild(dialog); if (global.Castor && global.Castor.sheet) global.Castor.sheet.dialog(dialog); dialog.showModal();
   }
 
-  Castor.drafts = Castor.versions = {
+  Castor.drafts = {
     mount: function () {
       if (P.mounted || (Castor.role && Castor.role.reviewer)) return;
       P.mounted = true;

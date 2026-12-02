@@ -503,6 +503,9 @@ def with_engine_extras(shell, reviewer=False):
         # Readers cannot open Changes. Its founder-only demonstration is not a
         # reader asset, and must not leak into the public shell.
         shell = re.sub(r'<script\b[^>]*\bsrc=["\'][^"\']*/engine/changes\.js["\'][^>]*>\s*</script>', '', shell, flags=re.I)
+        # Versions of a passage are the writers' own; a reader sees only the kept words.
+        shell = re.sub(r'<script\b[^>]*\bsrc=["\'][^"\']*/engine/versions\.js["\'][^>]*>\s*</script>\s*', '', shell, flags=re.I)
+        shell = re.sub(r'<link\b[^>]*\bhref=["\'][^"\']*/engine/versions\.css["\'][^>]*>\s*', '', shell, flags=re.I)
     def add(m):
         tags = "".join('<script src="%sengine/%s"></script>\n' % (m.group(1), name)
                        for name in ENGINE_BEFORE_APP if "engine/" + name not in shell and not (reviewer and name == "offline.js"))

@@ -30,6 +30,7 @@
   // reaches for next.
   var MORE = [
     { id: 'comment', label: 'Comment', title: 'Comment' },
+    { id: 'version', label: 'Version', title: 'New version' },
     { id: 'numbered', label: 'Numbered', title: 'Numbered list' },
     { id: 'quote', label: 'Quote', title: 'Quote' },
     { id: 'strike', label: 'Strike', title: 'Strikethrough' }
@@ -59,6 +60,7 @@
       'show-keyboard': '<rect x="3" y="3" width="18" height="11" rx="2"/><path d="M6 7h1m3 0h1m3 0h1m3 0h0M7 11h10m-9 10 4-3 4 3"/>',
       quote: '<path d="M4 6h6v7H4V6m6 7c0 4-2 5-4 5M14 6h6v7h-6V6m6 7c0 4-2 5-4 5"/>',
       comment: '<path d="M4 5.5h16v10.5H10l-4.5 3.5V16H4z"/>',
+      version: '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/>',
       numbered: '<path d="M10 6h10M10 12h10M10 18h10M4 4.5h1.5V9M4 9h3M4 14.2c.3-.5.8-.7 1.3-.7.8 0 1.4.5 1.4 1.2 0 1-2.7 2-2.7 3.3h2.8"/>',
       link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>'
     };
@@ -448,6 +450,11 @@
       if (!range || range.end <= range.start || !Castor.commands || !Castor.commands.run) return false;
       return Castor.commands.run('edit.comment') !== false;
     }
+    if (id === 'version') {
+      var words = e.getCaret && e.getCaret();
+      if (!words || words.end <= words.start || !versionable()) return false;
+      return Castor.versions.fromSelection() !== false;
+    }
     if (id === 'hide-keyboard') {
       var savedKeyboard = keyboardCaret();
       var toggled;
@@ -611,6 +618,9 @@
     return !!(range && range.end > range.start && Castor.commands && Castor.commands.run &&
       !(Castor.comments && Castor.comments.available && !Castor.comments.available()));
   }
+  function wordsSelected(e) { var range = e && e.getCaret && e.getCaret(); return !!(range && range.end > range.start); }
+  // New version of the selected words (versions.js), in an article that can have versions.
+  function versionable() { return !!(Castor.versions && Castor.versions.available && Castor.versions.available() && Castor.versions.fromSelection); }
   function refreshControls() {
     var e = editor();
     if (!S.actions && !S.desktopActions) { announce(); return; }
@@ -642,7 +652,7 @@
     }
     if (S.row) Array.prototype.forEach.call(S.row.children, function (button) {
       var id = button.dataset.command;
-      setDisabled(button, id === 'undo' || id === 'redo' ? !state[id] : id === 'comment' ? !selected(e) : unable(id));
+      setDisabled(button, id === 'undo' || id === 'redo' ? !state[id] : id === 'comment' ? !selected(e) : id === 'version' ? !(wordsSelected(e) && versionable()) : unable(id));
     });
     if (S.row) liftSelection();
     if (S.row && S.row.parentNode && S.root.dataset.arrangement === 'writing') peek(S.row.parentNode, S.row);
@@ -652,13 +662,13 @@
 
   // Words selected with the keyboard up: iOS shows only its own menu over the paragraph being typed in
   // (editor.js systemMenuOver), so the page's Copy/Comment/Share never opens there. A strip that scrolls
-  // brings what acts on selected words to its start, Bold, Italic, Link and Comment, the four in view and
+  // brings what acts on selected words to its start, Bold, Italic, Link, Comment and New version, the first four in view and
   // clear of its fade; when no words are selected the tools go back to their order and the strip to where
   // the writer left it. Both ways a tool that keeps its neighbours glides from where it was drawn (the
   // motion kit's bar timing), and one that jumps past others (Comment, Paragraph) fades in where it lands
   // once they have cleared it, so no two tools cross; under Reduce Motion every tool that moved fades in
   // place.
-  var LIFT = ['bold', 'italic', 'link', 'comment'];
+  var LIFT = ['bold', 'italic', 'link', 'comment', 'version'];
   function liftSelection() {
     var row = S.row, kids = Array.prototype.slice.call(row.children || []), motion = Castor.motion;
     var tool = function (id) { return kids.filter(function (k) { return k.dataset && k.dataset.command === id; })[0]; };

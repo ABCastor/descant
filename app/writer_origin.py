@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 GET_ROUTES = {
     "/api/pieces": "api_pieces", "/api/piece": "api_piece", "/api/piece/live": "api_piece_live",
     "/api/piece/day": "api_piece_day",
-    "/api/drafts": "api_drafts_get", "/api/comments": "api_comments",
+    "/api/drafts": "api_drafts_get", "/api/versions": "api_versions_get", "/api/comments": "api_comments",
     "/api/site-tags": "api_site_tags",
     "/api/search": "api_search", "/api/mentions": "api_mentions",
     "/api/graph": "api_graph",
@@ -24,7 +24,7 @@ GET_ROUTES = {
     "/api/publish/health": "api_publish_health", "/api/publish/job": "api_publish_job",
 }
 POST_ROUTES = {
-    "/api/piece": "api_piece_write", "/api/drafts": "api_drafts_write",
+    "/api/piece": "api_piece_write", "/api/drafts": "api_drafts_write", "/api/versions": "api_versions_write",
     "/api/comments": "api_comments_write", "/api/comments/action": "api_comment_action",
     "/api/mentions/read": "api_mentions_read", "/api/files/mkdir": "api_files_mkdir",
     "/api/files/upload": "api_files_upload", "/api/files/move": "api_files_move",
@@ -70,6 +70,9 @@ def snapshot(app):
              (app.APP_DIR / 'public-writer', app.APP_DIR))
     for root, base in roots:
         for file in sorted(root.rglob('*')):
+            parts = file.relative_to(root).parts
+            if root.name == 'articles' and len(parts) >= 2 and parts[1] == 'versions':
+                continue
             if file.is_file() and not file.is_symlink():
                 revision.update(file.relative_to(base).as_posix().encode('utf-8'))
                 revision.update(b'\x00'); revision.update(hashlib.sha256(file.read_bytes()).digest())

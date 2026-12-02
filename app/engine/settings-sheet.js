@@ -15,7 +15,8 @@
     { id: 'set-size', label: 'Text size' },
     { id: 'set-width', label: 'Text width' },
     { id: 'set-language', label: 'Language of this article' },
-    { id: 'set-preset', label: 'Tools in More' }
+    { id: 'set-preset', label: 'Tools in More' },
+    { id: 'set-version-typing', label: 'Typing in a version' }
   ];
 
   function phone() { var app = doc.getElementById('app'); return !!(app && app.dataset.mode === 'phone'); }
