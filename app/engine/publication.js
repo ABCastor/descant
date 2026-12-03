@@ -65,7 +65,7 @@
       else if (candidate.descant_commit) {
         say(candidate.deployment === 'command succeeded' ? 'Site commit saved. Deployment command succeeded. Check the live page.' : 'Site commit saved. Deployment: ' + candidate.deployment + '.');
         var live = el('a', 'Open site page'); live.href = candidate.url; live.target = '_blank'; live.rel = 'noopener'; actions.appendChild(live);
-      } else say(candidate.viewed ? 'Prepared. Review the changes, then publish this version.' : 'Prepared. Open the private preview before publishing.');
+      } else say(candidate.viewed ? 'Prepared. Review the changes, then publish this text.' : 'Prepared. Open the private preview before publishing.');
       if (!changed && candidate.viewed && (!candidate.descant_commit || candidate.deployment !== 'command succeeded')) actions.appendChild(button(candidate.site_commit ? 'Retry Publish' : 'Publish', confirmPublish));
     } else say(configured ? (existing ? 'A page already exists at this URL. Review it as a correction.' : 'Draft. Not public.') : 'Publication is not set up yet.');
     var label = changed ? 'Prepare again' : candidate && candidate.descant_commit ? 'Prepare correction' : 'Prepare publication';
@@ -112,7 +112,7 @@
     closeDialog();
     var release = candidate, who = founder(), captured = epoch;
     dialog = el('dialog'); dialog.className = 'publication-confirm'; dialog.setAttribute('aria-labelledby', 'publication-confirm-title');
-    var title = el('h2', 'Publish this version?'); title.id = 'publication-confirm-title'; dialog.appendChild(title);
+    var title = el('h2', 'Publish this text?'); title.id = 'publication-confirm-title'; dialog.appendChild(title);
     dialog.appendChild(el('p', 'The private preview will be sent to ' + (release.site_name || 'the site') + '. This confirms the owner has agreed and this is the current canonical copy.'));
     dialog.appendChild(el('p', release.title));
     if (release.created) dialog.appendChild(el('p', 'Prepared: ' + new Date(release.created).toLocaleString()));
@@ -124,7 +124,7 @@
       if (captured !== epoch || founder() !== who || changed || release !== candidate) { closeDialog(); return; }
       if (!key.value.trim()) { key.focus(); return; }
       var entered = key.value.trim(); key.value = '';
-      closeDialog(); busy = true; controls(); say('Publishing the reviewed version.');
+      closeDialog(); busy = true; controls(); say('Publishing the reviewed text.');
       return request(C.endpoints.api('publication/approve'), {id:release.id, path:path, who:who, key:entered})
         .then(function (approval) {
           if (captured !== epoch || founder() !== who || changed || release !== candidate) throw Error('Open this article again to approve it.');

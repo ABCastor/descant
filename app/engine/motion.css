@@ -50,7 +50,7 @@ html { -webkit-tap-highlight-color: transparent; }
   transition-delay: 0s !important;
 }
 
-/* ---- the phone's sheets (Files, Comments, Outline, Versions...) ----------- */
+/* ---- the phone's sheets (Files, Comments, Outline, Drafts...) ----------- */
 
 @container castorapp (max-width: 700px) {
   .dock { transition: transform var(--motion-sheet-out) var(--ease-leave); }

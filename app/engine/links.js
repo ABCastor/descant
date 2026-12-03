@@ -28,7 +28,7 @@
   }
   function liveWords(node) {
     var state = liveState(node);
-    return state === 'live-matching' ? 'Live, matches the saved article' : state === 'live-changed' ? 'Live, with unpublished changes' : 'Draft, no published version recorded';
+    return state === 'live-matching' ? 'Live, matches the saved article' : state === 'live-changed' ? 'Live, with unpublished changes' : 'Not published';
   }
   function dot(node) {
     var n = element('span', '', 'links-dot'); n.setAttribute('data-live', liveState(node));

@@ -670,12 +670,12 @@ html:not([data-logo="2"]) #app[data-mode="phone"] #topbar.mast .descant-mark { w
 #app[data-mode] :is(#topbar.mast .topwords, #footline .topwords, .command-island) [data-comment-peek] { padding-inline: 4px; gap: 4px; }
 #app #footline .topwords [data-comment-peek] .comment-preview-text { display: none; }
 
-/* ---- Versions: the panel and the comparison ---------------------------------
+/* ---- Drafts: the panel and the comparison ---------------------------------
    A is the article; B and C sit beside it in aligned rows, one scroll for all.
-   Open versions show the Versions word in every preset. */
+   Open drafts show the Drafts word in every preset. */
 #app[data-preset] .topwords [data-panel="drafts"][data-open]:not([hidden]) { display: inline-flex; }
 #app[data-editing-version] :is(.capsule-publish, .descant-live-marker, #menu-publish) { display: none; }
-/* A portrait iPad bar has no room for one more label beside the publish state: Versions keeps its icon and count there. */
+/* A portrait iPad bar has no room for one more label beside the publish state: Drafts keeps its icon and count there. */
 @media (max-width: 900px) {
   #app[data-mode="tablet"] #footline [data-panel="drafts"] .word-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }

@@ -909,7 +909,7 @@
     { id: 'outline', title: 'Outline' },
     { id: 'comments', title: 'Comments' },
     { id: 'changes', title: 'Changes' },
-    { id: 'drafts', title: 'Versions' },
+    { id: 'drafts', title: 'Drafts' },
     { id: 'workspace', title: 'Workspace' },
     { id: 'links', title: 'Links' },
     { id: 'live', title: 'Live' },
@@ -1107,7 +1107,7 @@
         openList({ title: 'Open another article', items: Castor.pieces.list().map(function (p) { return { id: p.path, label: p.title }; }),
           onPick: function (p) { Castor.pieces.open(p.id); } });
       } });
-    register({ id: 'article.publish-state', title: 'Publish state', hint: 'read the published version status', section: 'Article',
+    register({ id: 'article.publish-state', title: 'Publish state', hint: 'read the published article status', section: 'Article',
       when: function () { return !!document.querySelector('.descant-live-marker'); },
       run: function () { document.querySelector('.descant-live-marker').click(); } });
     register({

@@ -4,8 +4,8 @@
    taken from one is an ordinary save of the article. Finish puts unused
    versions away: a commit removes the file and its text stays in history.
    A piece's whole alternative texts are its variants: the article holds one, named by `variant:`
-   in its front matter, and "Make it the article" swaps a version in on the server, one commit
-   that keeps the article's previous text beside it as a version, so no variant is ever lost. */
+   in its front matter, and "Make it the article" swaps a draft in on the server, one commit
+   that keeps the article's previous text beside it as a draft, so no variant is ever lost. */
 (function (global) {
   'use strict';
   var Castor = global.Castor || (global.Castor = {}), D = global.document;
@@ -35,21 +35,21 @@
       : { cache: 'no-store' }).then(function (r) {
       // A reply that is not JSON: offline, the service worker's plain text; online, a server error. Say which.
       return r.json().catch(function () { throw online() ? new Error('The server answered with an error (' + r.status + ').') : offline(); })
-        .then(function (body) { if (!r.ok) throw new Error(body.error || 'The version could not be saved.'); return body; });
+        .then(function (body) { if (!r.ok) throw new Error(body.error || 'The draft could not be saved.'); return body; });
     }, function () {
       if (!online()) throw offline();
       var e = new Error('The server did not answer.'); e.unanswered = true; throw e;
     });
   }
   function online() { return !(global.navigator && global.navigator.onLine === false); }
-  function offline() { var e = new Error('Versions need a connection.'); e.offline = true; return e; }
+  function offline() { var e = new Error('Drafts need a connection.'); e.offline = true; return e; }
   /* A version an agent wrote but did not commit has no commit to name in Taken-from:
      or to put away from. The writer's own is committed first (only that file); another
      writer's says why it cannot be used yet. */
   function recorded(o) {
     var e = o.entry;
     if (!e || (e.recorded !== false && e.sha)) return Promise.resolve();
-    if (!mine(e)) return Promise.reject(new Error((names[e.person] || e.person) + '’s version is not committed yet. Ask their agent to commit it.'));
+    if (!mine(e)) return Promise.reject(new Error((names[e.person] || e.person) + '’s draft is not committed yet. Ask their agent to commit it.'));
     return call(Castor.endpoints.api('drafts'), { action: 'record', piece: piece(), who: who(), path: e.path, markdown: e.markdown }).then(function (got) {
       e.sha = got.sha; e.recorded = true; o.origin = e.path + '@' + got.sha;
     });
@@ -131,7 +131,7 @@
   function act(work) {
     if (P.busy) return Promise.resolve();
     P.busy = true; P.message = ''; render();
-    return Promise.resolve().then(work).catch(function (e) { P.message = e.message || 'The version could not be saved.'; })
+    return Promise.resolve().then(work).catch(function (e) { P.message = e.message || 'The draft could not be saved.'; })
       .then(function () { P.busy = false; render(); });
   }
   function saved() {
@@ -203,12 +203,12 @@
       if (form && form.parentNode === body && beforeForm) body.insertBefore(child, form);
       else body.appendChild(child);
     }
-    append(node('p', 'Read versions side by side and take paragraphs into the article. A is the article: the text that publishes.', 'versions-note'));
+    append(node('p', 'Whole other texts of this article. Read them side by side and take paragraphs into the article. A is the article: the text that publishes. To try other words for one passage, select them and choose New version.', 'versions-note'));
     if (P.message) { var notice = node('p', P.message, 'versions-note'); notice.setAttribute('role', 'status'); append(notice); }
-    if (!names[who()]) { append(node('p', 'Choose who is writing to open versions.', 'versions-note')); return; }
+    if (!names[who()]) { append(node('p', 'Choose who is writing to open drafts.', 'versions-note')); return; }
     if (P.unlisted) return;  // the listing failed: say why, and claim nothing about what versions exist
     var list = chosen(), letter = function (key) { var i = list.indexOf(key); return i < 0 ? '' : LETTERS[i + 1]; };
-    append(node('h3', 'Open versions', 'versions-group'));
+    append(node('h3', 'Open drafts', 'versions-group'));
     var aRow = versionRow(null, 'A', true);
     if (path() === articlePath() && Castor.labels && Castor.editor && Castor.editor.updateFrontmatter) aRow.appendChild(naming());
     append(aRow);
@@ -227,14 +227,14 @@
       if (P.switching === entry.path) row.appendChild(switchForm(entry));
       append(row);
     });
-    if (!P.entries.length) append(node('p', 'No other versions yet. An agent’s rewrite, or a copy you make to try another way, appears here.', 'versions-note'));
+    if (!P.entries.length) append(node('p', 'No drafts yet. An agent’s rewrite of the whole article, or a copy you make to try another way, appears here.', 'versions-note'));
     if (!form) {
       form = node('form', null, 'versions-create'); form.versionScope = scope;
       var title = node('input');
-      title.type = 'text'; title.placeholder = 'Name of a new version'; title.maxLength = 100; title.required = true;
-      title.setAttribute('aria-label', 'Name of a new version'); title.disabled = P.busy;
+      title.type = 'text'; title.placeholder = 'Name of a new draft'; title.maxLength = 100; title.required = true;
+      title.setAttribute('aria-label', 'Name of a new draft'); title.disabled = P.busy;
       title.addEventListener('focus', function () { aboveKeyboard(title); });
-      var create = button('Copy the article', function () {}); create.type = 'submit'; create.disabled = P.busy;
+      var create = button('New draft', function () {}); create.type = 'submit'; create.disabled = P.busy;
       form.appendChild(title); form.appendChild(create);
       form.addEventListener('submit', function (e) {
         e.preventDefault(); var name = title.value.trim(); if (!name) return;
@@ -263,7 +263,7 @@
     var published = editions();
     if (published.length) append(node('h3', 'Published', 'versions-group'));
     published.forEach(function (c) { append(versionRow(c, letter(c.key), list.indexOf(c.key) >= 0)); });
-    var go = button(list.length ? 'Compare ' + (list.length + 1) + ' versions' : 'Choose a version to compare', function () { compare(); }, 'versions-go');
+    var go = button(list.length ? 'Compare ' + (list.length + 1) + ' texts' : 'Choose a text to compare', function () { compare(); }, 'versions-go');
     go.disabled = P.busy || !list.length || path() !== articlePath();
     append(go);
   }
@@ -300,7 +300,7 @@
   // The swap, asked in the row: what the article's text is kept as. Nothing is lost either way.
   function switchForm(entry) {
     var form = node('form', null, 'versions-switch'), field = node('input');
-    form.appendChild(node('p', 'The article becomes ' + entry.title + '. Its text now stays beside it as a version, named:', 'versions-note'));
+    form.appendChild(node('p', 'The article becomes ' + entry.title + '. Its text now stays beside it as a draft, named:', 'versions-note'));
     field.type = 'text'; field.maxLength = 100; field.required = true; field.value = P.switchName;
     field.setAttribute('aria-label', 'Keep the article’s text as');
     field.addEventListener('input', function () { P.switchName = field.value; });
@@ -326,13 +326,13 @@
     }).then(function (got) {
       P.switching = null;
       var said = 'The article is now ' + (got.variant || entry.title) + '. ' + ((got.kept && got.kept.title) || name) +
-        ' is kept beside it, under Open versions.';
+        ' is kept beside it, under Open drafts.';
       return Promise.resolve(Castor.app && Castor.app.reload && Castor.app.reload()).then(refresh).then(function () { P.message = said; });
     });
   }
   function open(target) {
     return Castor.pieces.open(target).then(function (opened) {
-      if (!opened) throw new Error('The version could not be opened.');
+      if (!opened) throw new Error('The draft could not be opened.');
       Castor.panels.close('drafts');
     });
   }
@@ -353,7 +353,7 @@
     var draft = data().piece && data().piece.draft;
     banner.hidden = !draft;
     if (!draft) return;
-    banner.appendChild(node('span', 'Version: ' + draft.title));
+    banner.appendChild(node('span', 'Draft: ' + draft.title));
     banner.appendChild(button('Back to article', function () {
       return act(function () { return saved().then(function () { return Castor.pieces.open(articlePath()); }); });
     }));
@@ -411,7 +411,7 @@
   function show() {
     var app = D.getElementById('app') || D.body;
     if (!screen) {
-      screen = node('section', null, 'versions-screen'); screen.setAttribute('aria-label', 'Compare versions');
+      screen = node('section', null, 'versions-screen'); screen.setAttribute('aria-label', 'Compare texts');
       screen.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') { e.stopPropagation(); close(); }
         if (e.key === 'j' && !e.metaKey && !e.ctrlKey && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName)) { e.preventDefault(); next(); }
@@ -538,7 +538,7 @@
     back.setAttribute('aria-label', 'Back to article'); bar.appendChild(back);
     var all = differing(), decidedWords = all.filter(decided).length + ' of ' + all.length + ' decided';
     // On a phone the counter is the title.
-    bar.appendChild(node('h1', phone ? decidedWords : (data().piece && data().piece.title || 'Article') + ' · ' + (V.versions.length + 1) + ' versions'));
+    bar.appendChild(node('h1', phone ? decidedWords : (data().piece && data().piece.title || 'Article') + ' · ' + (V.versions.length + 1) + ' texts'));
     var count = node('span', phone ? '' : decidedWords, 'versions-count'); count.setAttribute('role', 'status'); bar.appendChild(count);
     var nextButton = button(phone ? 'Next' : 'Next difference', next, 'versions-next'); nextButton.setAttribute('aria-keyshortcuts', 'j'); nextButton.disabled = !all.length; bar.appendChild(nextButton);
     bar.appendChild(button('Done', finish, 'versions-done'));
@@ -575,7 +575,7 @@
       el.setAttribute('data-row', String(r));
       if (!cols.length && row.differs) {
         var pickV = V.show[r] == null ? -1 : V.show[r], seg = node('div', null, 'versions-seg');
-        seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Show version');
+        seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', 'Show text');
         [-1].concat(V.versions.map(function (o, v) { return v; })).forEach(function (v) {
           var o = v < 0 ? { letter: 'A', title: 'Article' } : V.versions[v];
           var s = button(o.letter + ' · ' + (v < 0 ? 'Article' : o.title), function () { V.show[r] = v; V.current = r; paint(); }, 'versions-option');
@@ -611,7 +611,7 @@
     var markdown, info = {};
     try { markdown = Castor.diff.compose(V.source, V.blocks, V.rows, V.results, V.versions.map(function (o) { return o.blocks; }), info); }
     catch (e) { V.results = before; V.message = e.message; paint(); return; }
-    var subject = v == null ? 'Undo a paragraph taken from another version' : 'Use a paragraph from ' + V.versions[v].letter + ', ' + V.versions[v].title;
+    var subject = v == null ? 'Undo a paragraph taken from another text' : 'Use a paragraph from ' + V.versions[v].letter + ', ' + V.versions[v].title;
     V.saving = true; V.message = '';
     if (control) { control.textContent = 'Saving…'; control.classList.add('castor-pending'); control.setAttribute('aria-busy', 'true'); }
     var readOnly = Castor.editor.isReadOnly && Castor.editor.isReadOnly();
@@ -659,14 +659,14 @@
     Object.keys(V.results).forEach(function (r) { var v = V.results[r]; if (typeof v === 'number') used[v] = (used[v] || 0) + 1; });
     var parts = Object.keys(used).map(function (v) { return used[v] + (used[v] === 1 ? ' paragraph' : ' paragraphs') + ' from ' + V.versions[v].letter; });
     dialog.appendChild(node('p', parts.length ? 'The article now has ' + parts.join(' and ') + '. Everything else is as it was.' : 'You took nothing, so the article is unchanged.'));
-    dialog.appendChild(node('p', 'Put away takes a version off the list. Its text stays in history, under Versions, From history.', 'versions-note'));
+    dialog.appendChild(node('p', 'Put away takes a draft off the list. Its text stays in history, under Drafts, From history.', 'versions-note'));
     V.versions.forEach(function (o, v) {
       var row = node('div', null, 'versions-keep');
       row.appendChild(chip(o.letter, o.agent));
       var words = node('span', null, 'versions-words'); words.appendChild(node('b', o.letter + ' · ' + o.title));
       var own = mine(o.entry);
       if (o.entry && !own) keep[v] = true;
-      words.appendChild(node('span', !o.entry ? 'A point in history. It stays there.' : !own ? (names[o.entry.person] || o.entry.person) + '’s version. It stays open.'
+      words.appendChild(node('span', !o.entry ? 'A point in history. It stays there.' : !own ? (names[o.entry.person] || o.entry.person) + '’s draft. It stays open.'
         : used[v] ? used[v] + (used[v] === 1 ? ' paragraph' : ' paragraphs') + ' used' : 'Nothing used'));
       row.appendChild(words);
       if (own) {
@@ -700,7 +700,7 @@
     mount: function () {
       if (P.mounted || (Castor.role && Castor.role.reviewer)) return;
       P.mounted = true;
-      Castor.panels.register('drafts', { title: 'Versions', ready: true, mount: function (el) { P.body = el; render(); refresh(); } });
+      Castor.panels.register('drafts', { title: 'Drafts', ready: true, mount: function (el) { P.body = el; render(); refresh(); } });
       Castor.bus.on('piece:open', function () { P.chosen = null; if (V) close(); else refresh(); });
       Castor.bus.on('who:set', refresh);
       Castor.bus.on('live:reload', function () { if (V) reloaded(); else refresh(); });

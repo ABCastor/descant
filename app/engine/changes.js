@@ -56,7 +56,7 @@
     if (Castor.publishState && Castor.publishState.statusWords) return Castor.publishState.statusWords();
     var p = data().piece || {}, live = p.live;
     if (!live) return 'Not published';
-    if (!live.article_sha256) return 'Website version unknown';
+    if (!live.article_sha256) return 'Website text unknown';
     return p.article_sha256_now === live.article_sha256 ? 'Matches website' : 'Unpublished changes';
   }
   function snapshot() {
@@ -172,10 +172,10 @@
       b.appendChild(element('small', null, reason || help)); b.disabled = !!reason; menu.appendChild(b);
     }
     choice('My last check here', 'Where you finished reading in this browser.', 'personal', v.personal || S.demo ? '' : 'No earlier check here');
-    choice('Website version', 'The exact published text' + (v.live ? ', published on ' + saveTime({ when: v.live.published_at }) : '') + '.', 'website', v.unavailable || websiteReason(v.live));
+    choice('Website text', 'The exact published text' + (v.live ? ', published on ' + saveTime({ when: v.live.published_at }) : '') + '.', 'website', v.unavailable || websiteReason(v.live));
     // Keep the action label alone so assistive technology and touch users can find it directly.
-    menu.appendChild(button('Earlier versions…', function () { selectMode('history'); }, 'changes-choice'));
-    menu.appendChild(element('p', 'changes-help', 'Browse saved writing, then choose a version to compare.'));
+    menu.appendChild(button('Earlier saves…', function () { selectMode('history'); }, 'changes-choice'));
+    menu.appendChild(element('p', 'changes-help', 'Browse saved writing, then choose a save to compare.'));
     menu.appendChild(button('Cancel', hideMenu));
     menu.addEventListener('close', function () { if (S.menu === menu) { S.menu = null; menu.remove(); } });
     // A native dialog enters the browser's top layer. Position it against the
@@ -267,13 +267,13 @@
     root.appendChild(group);
   }
   function renderHistory(root, v) {
-    root.appendChild(element('h2', null, 'Earlier versions'));
+    root.appendChild(element('h2', null, 'Earlier saves'));
     root.appendChild(button('Back to changes', function () { v.preview = null; selectMode(v.personal ? 'personal' : 'website'); }));
     if (v.preview) {
       root.appendChild(element('h3', null, 'Saved on ' + saveTime(v.preview)));
       root.appendChild(element('p', 'changes-help', 'Saved by ' + authorName(v.preview)));
       root.appendChild(button('Compare with current writing', function () { var base = v.preview; v.preview = null; v.base = base; v.cmp = null; v.mode = 'earlier'; render(); }));
-      root.appendChild(button('Back to earlier versions', function () { v.preview = null; render(); }));
+      root.appendChild(button('Back to earlier saves', function () { v.preview = null; render(); }));
       readingBlocks(v.preview.markdown).forEach(function (b) { unchanged(root, b); }); return;
     }
     root.appendChild(element('p', 'changes-help', 'Available saved writing, newest first. Show all saves reveals individual saves within each day.'));
@@ -293,7 +293,7 @@
       });
       if (!v.all && saves.length > 1) root.appendChild(element('p', 'changes-help', saves.length + ' saves on this day'));
     });
-    if (!v.versions.length) root.appendChild(element('p', null, 'No earlier versions are available.'));
+    if (!v.versions.length) root.appendChild(element('p', null, 'No earlier saves are available.'));
     if (v.live && !v.versions.some(function (save) { return save.sha === v.live.commit; })) root.appendChild(element('p', 'changes-help', 'Published on ' + saveTime({when: v.live.published_at}) + '. This publication is outside the available saved history.'));
   }
   function render() {
@@ -315,14 +315,14 @@
       var blocked = publisher && publisher.reason ? publisher.reason() : 'Publishing is not available in this view.';
       var publish = button('Publish', function () { if (publisher && publisher.open) publisher.open(); }, 'changes-publish');
       publish.disabled = !!blocked; main.appendChild(publish);
-      main.appendChild(element('p', 'changes-help', blocked || 'Review the website comparison, then publish this saved version.'));
+      main.appendChild(element('p', 'changes-help', blocked || 'Review the website comparison, then publish this saved text.'));
     }
     if (S.demo) main.appendChild(element('p', 'changes-help', S.view && !S.view.synthetic
       ? 'Example: one paragraph of this article, shown as if a word had been added and another taken out. Your article and your reading place stay as they are.'
       : 'Example: a word added and another taken out. Your article and your reading place stay as they are.'));
     if (v.mode === 'history') { renderHistory(main, v); return; }
     var control = element('div', 'changes-control'); control.appendChild(element('span', null, 'Compare current writing with'));
-    var choose = button(v.mode === 'website' ? 'Website version' : v.mode === 'earlier' ? 'Earlier version' : 'My last check here', comparisonMenu, 'word changes-compare');
+    var choose = button(v.mode === 'website' ? 'Website text' : v.mode === 'earlier' ? 'Earlier save' : 'My last check here', comparisonMenu, 'word changes-compare');
     choose.setAttribute('aria-label', 'Compare current writing with ' + choose.textContent); choose.setAttribute('aria-haspopup', 'dialog'); control.appendChild(choose);
     // The wording leads; comparison controls are secondary to the change count.
     main.appendChild(control);
@@ -351,8 +351,8 @@
       if (v.first && v.mode === 'website') main.appendChild(element('p', 'changes-help', 'No earlier check is recorded in this browser. Showing differences from the website.'));
       try {
         var cmp = v.cmp || (v.cmp = comparison(v)), count = cmp.items.length, noun = count === 1 ? ' paragraph' : ' paragraphs';
-        var sentence = v.mode === 'website' ? count + noun + (count === 1 ? ' differs' : ' differ') + ' from the website version published on ' + saveTime(v.base)
-          : v.mode === 'earlier' ? count + noun + (count === 1 ? ' differs' : ' differ') + ' from the version saved on ' + saveTime(v.base)
+        var sentence = v.mode === 'website' ? count + noun + (count === 1 ? ' differs' : ' differ') + ' from the website text published on ' + saveTime(v.base)
+          : v.mode === 'earlier' ? count + noun + (count === 1 ? ' differs' : ' differ') + ' from the text saved on ' + saveTime(v.base)
           : count + noun + ' changed since your last check here on ' + saveTime(v.base);
         var summary = element('p', 'changes-summary', sentence);
         main.insertBefore(summary, control);
@@ -398,12 +398,12 @@
     if (rail.castorShown === shown && rail.childNodes && rail.childNodes.length === list.length) return;
     var ticks = list.map(function (v) {
       return { id: v.id, current: v.id === now, by: (v.authorRole || v.by) === 'agent' || v.author === 'the agent' ? 'agent' : 'human',
-        title: authorName(v) + ' · ' + saveTime(v), label: 'Compare current writing with the version saved on ' + saveTime(v) + ' by ' + authorName(v) };
+        title: authorName(v) + ' · ' + saveTime(v), label: 'Compare current writing with the text saved on ' + saveTime(v) + ' by ' + authorName(v) };
     }), drawn = JSON.stringify(ticks);
     rail.castorShown = shown;
     if (rail.castorTicks === drawn && rail.childNodes && rail.childNodes.length === ticks.length) return;
     rail.textContent = ''; rail.setAttribute('role', 'group');
-    rail.setAttribute('aria-label', 'Saved versions');
+    rail.setAttribute('aria-label', 'Saves');
     ticks.forEach(function (v) {
       var tick = button('', function () { setBase(v.id); }, 'tick');
       tick.setAttribute('data-version', v.id);

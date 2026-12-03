@@ -1096,7 +1096,7 @@
       if (edited) parts.push(plural(edited, 'you changed here', 'you changed here'));
       if (same) parts.push(same + ' already here');
       box.appendChild(el('p', 'import-lead', items.length ? parts.join(', ') + '.' : 'Nothing to import.'));
-      if (edited) box.appendChild(el('p', 'import-hint', 'Articles you changed in Descant keep your words; the newer text goes beside them in Versions.'));
+      if (edited) box.appendChild(el('p', 'import-hint', 'Articles you changed in Descant keep your words; the newer text goes beside them in Drafts.'));
       var go = el('div', 'import-actions');
       var todo = fresh + update + edited;
       if (todo) go.appendChild(button('import-pill import-primary', 'Import ' + todo, start));
@@ -1123,7 +1123,7 @@
     var sums = [];
     if (r.created) sums.push(plural(r.created, 'new article', 'new articles'));
     if (r.updated) sums.push(r.updated + ' updated');
-    if (r.kept) sums.push(plural(r.kept, 'kept your text', 'kept your text') + ' (the newer one is in Versions)');
+    if (r.kept) sums.push(plural(r.kept, 'kept your text', 'kept your text') + ' (the newer text went to Drafts)');
     if (r.same) sums.push(r.same + ' already here');
     if (r.refused) sums.push(r.refused + ' not imported');
     box.appendChild(el('p', 'import-lead', (sums.join(', ') || 'Nothing changed') + '.'));

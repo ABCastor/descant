@@ -150,7 +150,7 @@
         channel.port1.onmessage = function (event) { finish(event.data && event.data.generation === 2 ? null : Error('The offline worker needs an update. Your previous copy is unchanged.')); };
         candidate.postMessage({ type: 'descant-flight-version-v1' }, [channel.port2]);
       });
-      if (registration.active !== candidate) throw Error('The offline worker changed while its version was checked. Prepare again.');
+      if (registration.active !== candidate) throw Error('The offline worker changed while it was checked. Prepare again.');
       registrations.push(registration); workers.push(candidate);
     }
     var worker = workers[global.location.pathname === '/write' ? 0 : 1];
@@ -201,7 +201,7 @@
           var response = await global.fetch(path, { cache: 'no-store', headers: { 'X-Descant-Flight-Online': '1' } });
           if (response.ok && !response.redirected && response.headers.get('X-Descant-Offline') !== '1') {
             var receivedAssets = response.headers.get('X-Descant-Assets');
-            if (!/^[a-f0-9]{64}$/.test(receivedAssets || '') || assets && receivedAssets !== assets) throw Error('The app version changed during preparation. Reopen online and prepare again; the previous complete copy is preserved.');
+            if (!/^[a-f0-9]{64}$/.test(receivedAssets || '') || assets && receivedAssets !== assets) throw Error('The app changed during preparation. Reopen online and prepare again; the previous complete copy is preserved.');
             assets = receivedAssets;
           }
           if (response.status !== 429 || attempt >= 2 || response.redirected || response.headers.get('X-Descant-Offline') === '1') return response;
@@ -505,7 +505,7 @@
     recoverySection.appendChild(text('p', 'On iPad, save it to On My iPad → Descant → Backups.', 'set-hint'));
     recoveryAt = text('p', '', 'set-hint'); recoveryAt.setAttribute('role', 'status');
     recoverySection.appendChild(recoveryAt); recoverySection.appendChild(exportButton);
-    var restoreHelp = text('p', 'Pick a recovery file from Files or Downloads. Your current writing stays as it is. The file’s versions are added as separate copies you can open from Files to compare. Nothing is published.', 'set-hint');
+    var restoreHelp = text('p', 'Pick a recovery file from Files or Downloads. Your current writing stays as it is. The file’s texts are added as separate copies you can open from Files to compare. Nothing is published.', 'set-hint');
     restoreHelp.id = 'descant-recovery-help'; importButton.setAttribute('aria-describedby', restoreHelp.id);
     recoverySection.appendChild(restoreHelp); recoverySection.appendChild(importButton); recoverySection.appendChild(input);
     area.appendChild(offlineSection); area.appendChild(recoverySection); area.appendChild(status); home.appendChild(area);

@@ -216,7 +216,7 @@
     if (!live) return 'Not published';
     if (withdrawn()) return 'Not live on ' + live.site + ' since ' + date(withdrawn().at) + '. Edition ' + (withdrawn().edition || edition()) + ' was the last live edition.';
     var prefix = 'Live on ' + live.site;
-    if (!canDiff()) return prefix + '. Descant has no record of which version. Update the live version to record it.';
+    if (!canDiff()) return prefix + '. Descant has no record of which text is live. Update the live article to record it.';
     if (matches()) return prefix + ', Edition ' + edition() + ', matches what you are reading';
     return prefix + ', changed since Edition ' + edition() + ' (' + date(live.published_at) + ')';
   }
@@ -225,7 +225,7 @@
     var live = piece().live;
     if (!live) return 'Not published';
     if (withdrawn()) return 'Not live';
-    if (!canDiff()) return 'Live, version not recorded';
+    if (!canDiff()) return 'Live, text not recorded';
     return matches() ? 'Edition ' + edition() : 'Changed since Edition ' + edition();
   }
   // none, unknown, match or changed: what the marker's dot shows.
@@ -325,7 +325,7 @@
   function showDiff() {
     if (C.changes && C.changes.open) { hideSheet(); C.changes.open('website'); return Promise.resolve(); }
     var article = path, captured = epoch, current = source();
-    var box = dialog('Changes since publication'), status = el('p', 'Reading the published version.');
+    var box = dialog('Changes since publication'), status = el('p', 'Reading the published text.');
     box.appendChild(status); box.appendChild(button('Close', hideSheet));
     return request(C.endpoints.api('piece/live?path=') + encodeURIComponent(article)).then(function (data) {
       if (captured !== epoch || sheet !== box) return;
@@ -373,7 +373,7 @@
       panel.appendChild(el('p', state()));
       if (canDiff()) panel.appendChild(button('See changes', showDiff));
     }
-    var publish = button(live && !live.withdrawn ? 'Update the live version' : 'Publish', confirm);
+    var publish = button(live && !live.withdrawn ? 'Update the live article' : 'Publish', confirm);
     var blocked = reason(); publish.disabled = !!blocked; panel.appendChild(publish);
     if (blocked) { panel.appendChild(el('p', blocked)); showLine(panel); }
   }
@@ -386,7 +386,7 @@
     if (blocked) { var unavailable = dialog('Publish unavailable'); unavailable.appendChild(el('p', blocked)); showLine(unavailable); unavailable.appendChild(button('Close', hideSheet)); return; }
     var article = path, captured = epoch, who = founder(), original = source();
     var fields = C.md.parse(original).frontmatter;
-    var box = dialog(piece().live && !withdrawn() ? 'Update the live version' : 'Publish this article');
+    var box = dialog(piece().live && !withdrawn() ? 'Update the live article' : 'Publish this article');
     ['title', 'subtitle', 'slug'].forEach(function (key) { box.appendChild(el('p', key.charAt(0).toUpperCase() + key.slice(1) + ': ' + (fields[key] || '(missing)'))); });
     // An article that names one of the site's own pages publishes onto it, not under /writing/.
     if (fields.path && fields.path !== '/writing/' + fields.slug) box.appendChild(el('p', 'Page: ' + fields.path + ' (this replaces that page of the site)'));
@@ -454,7 +454,7 @@
         }
         if (!result) throw Error('The server is still publishing. Reopen the article later to see the new edition.');
         if (!result.ok) throw Error(result.message || 'Publishing did not finish.');
-        if (!result.live_record || !result.live_record.article_sha256 || !result.verification || !result.verification.ok) throw Error('The server did not return a verified published version.');
+        if (!result.live_record || !result.live_record.article_sha256 || !result.verification || !result.verification.ok) throw Error('The server did not return a verified published text.');
         if (sheet === box) steps.appendChild(el('p', 'Published Edition ' + (result.live_record.edition || 1) + '. HTTP 200, title found.'));
         if (captured === epoch) {
           var received = await waitForRecord(result.live_record, captured);
@@ -503,10 +503,10 @@
           if (chunk.done) { if (pending.trim()) event(pending); break; }
         }
         if (!success || !success.ok) throw Error((success && (success.error || success.message)) || 'Publishing did not finish.');
-        if (!success.live_record || !success.live_record.article_sha256 || !success.verification || !success.verification.ok) throw Error('The helper did not return a verified published version.');
+        if (!success.live_record || !success.live_record.article_sha256 || !success.verification || !success.verification.ok) throw Error('The helper did not return a verified published text.');
         if (sheet === box) steps.appendChild(el('p', 'Published. HTTP 200, title found.'));
         if (captured === epoch) {
-          if (sheet === box) steps.appendChild(el('p', 'Waiting for Descant to receive the published version.'));
+          if (sheet === box) steps.appendChild(el('p', 'Waiting for Descant to receive the published text.'));
           var received = await waitForRecord(success.live_record, captured);
           if (!received && captured === epoch) throw Error('The article is live, but Descant has not received the record yet. Reopen it after it syncs.');
           if (captured === epoch && clean() && source() === original && C.app.reload) await C.app.reload();
@@ -546,7 +546,7 @@
     if (!/^articles\/[^/]+\/article\.md$/.test(path) || !founder()) return;
     marker = button('', paint); marker.className = 'descant-live-marker';
     panel = el('div'); panel.className = 'descant-live-popover'; panel.id = 'descant-live-popover';
-    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Published version');
+    panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', 'Published text');
     // It lives in the status row beside the save state, where the writer looks for "is this safe": bottom right, part of Save.
     var foot = D.querySelector ? D.querySelector('.foot-meta') : null, save = foot && foot.querySelector('.foot-save');
     if (foot) { marker.classList.add('in-foot'); foot.insertBefore(marker, save || null); }

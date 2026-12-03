@@ -638,7 +638,7 @@ def commit_files(changes, subject, people=None, trailers=None, move=None, writin
         raise ValueError("the repository has changed or unrelated staged work; this save waits")
     if recorded == desired:
         if not retained:
-            raise ValueError("the working files differ from this saved version; this save waits")
+            raise ValueError("the working files differ from this save; this save waits")
         return before_sha
     author, identity = session_commit(people or writing_session(FOUNDERS[0]))
     try:
@@ -1326,7 +1326,7 @@ def versions_away(piece, who, limit=6):
     return found
 
 
-CRLF_VERSION = ("This version has Windows line endings, which this writing space does not keep, so it stays open. "
+CRLF_VERSION = ("This draft has Windows line endings, which this writing space does not keep, so it stays open. "
                 "Ask the agent to save it with plain line endings.")
 
 
@@ -3775,7 +3775,7 @@ class Handler(SimpleHTTPRequestHandler):
         if not approval or approval["until"] <= time.monotonic() or approval["id"] != body.get("id") or \
                 approval["who"] != body["who"] or approval["config"] != service.config or \
                 not hmac.compare_digest(approval["session"], session):
-            raise publication.Refused("Enter your publication key to approve this version.", 403)
+            raise publication.Refused("Enter your publication key to approve this text.", 403)
         del PUBLICATION_APPROVALS[token]
 
     def api_publication_publish(self):
@@ -4178,7 +4178,7 @@ class Handler(SimpleHTTPRequestHandler):
     def api_piece_live(self):
         path = article_path((self.query().get("path") or [""])[0])
         if not path or not self.may_read(path) or hasattr(self, "reviewer"):
-            return self.reply(403, {"error": "Only founders can read the published version."})
+            return self.reply(403, {"error": "Only founders can read the published text."})
         record = self.article_live_record(path)
         wanted = (self.query().get("edition") or [""])[0]
         edition = None
@@ -4192,14 +4192,14 @@ class Handler(SimpleHTTPRequestHandler):
             record = dict(record, commit=edition.get("commit"), article_sha256=edition.get("article_sha256"))
         commit = record.get("commit") if record else None
         if not record or record.get("article_sha256") is None:
-            return self.reply(404, {"error": "The published version is unknown."})
+            return self.reply(404, {"error": "The published text is unknown."})
         if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40,64}", commit):
             return self.reply(422, {"error": "The publication record has no valid commit."})
         shown = git_blob(path, commit=commit)
         if shown.returncode:
-            return self.reply(404, {"error": "The published version is not in this clone yet."})
+            return self.reply(404, {"error": "The published text is not in this clone yet."})
         if hashlib.sha256(shown.stdout).hexdigest() != record["article_sha256"]:
-            return self.reply(409, {"error": "The publication record does not match its saved version."})
+            return self.reply(409, {"error": "The publication record does not match its save."})
         number = edition["edition"] if edition else (record.get("edition") if type(record.get("edition")) is int else 1)
         return self.reply(200, {"path": path, "commit": commit, "edition": number,
                                 "markdown": point_media(shown.stdout.decode("utf-8"), served_media(piece_folder(path)))})
@@ -4240,7 +4240,7 @@ class Handler(SimpleHTTPRequestHandler):
         digest = body.get("article_sha256")
         if not path or path != body.get("path") or not isinstance(site, str) or not space_config.site(site) \
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            return self.reply(400, {"error": "Name a saved article, a site and its saved version."})
+            return self.reply(400, {"error": "Name a saved article, a site and its save."})
         action = body.get("action", "publish")
         if action not in ("publish", "unpublish"):
             return self.reply(400, {"error": "Publish or take off, nothing else."})
@@ -4383,33 +4383,33 @@ class Handler(SimpleHTTPRequestHandler):
             if not path or not path.startswith(piece + "/drafts/"):
                 return self.reply(403, {"error": "Choose a draft belonging to this article."})
             if action in ("away", "restore", "record") and DRAFT_RE.fullmatch(path)[1] != who:
-                return self.reply(403, {"error": "Only the version's writer can put it away, bring it back or commit it."})
+                return self.reply(403, {"error": "Only the draft's writer can put it away, bring it back or commit it."})
             if action == "record":
                 # A version an agent wrote but did not commit: commit that one file, as the page showed it.
                 target = sandbox_path(REPO_ROOT, path)
                 if target is None or not target.is_file():
-                    return self.reply(404, {"error": "That version is not in the drafts folder."})
+                    return self.reply(404, {"error": "That draft is not in the drafts folder."})
                 raw = target.read_bytes()
                 if point_media(raw.decode("utf-8"), served_media(REPO_ROOT / piece)) != body.get("markdown"):
-                    return self.reply(409, {"error": "The version changed since it was opened. Open the comparison again."})
+                    return self.reply(409, {"error": "The draft changed since it was opened. Open the comparison again."})
                 if b"\r" in raw:
                     return self.reply(422, {"error": CRLF_VERSION})
                 head = git("log", "-1", "--format=%H", "--", path).stdout.strip()
                 if head and git_blob(path).stdout == raw:
                     return self.reply(200, dict(draft_entry(path), ok=True, sha=head, recorded=True))
-                sha = commit_files({target: raw}, "Commit version " + target.name + ", written by " + (draft_field(raw.decode("utf-8"), "by") or "an agent"),
+                sha = commit_files({target: raw}, "Commit draft " + target.name + ", written by " + (draft_field(raw.decode("utf-8"), "by") or "an agent"),
                                    writing_session(who))
                 return self.reply(200, dict(draft_entry(path), ok=True, sha=sha, recorded=True))
             if action == "restore":
                 if (REPO_ROOT / path).exists():
-                    return self.reply(409, {"error": "That version is already open."})
+                    return self.reply(409, {"error": "That draft is already open."})
                 shown = git_blob(path, commit=body.get("sha")) if SHA_RE.fullmatch(str(body.get("sha") or "")) else None
                 if shown is None or shown.returncode:
-                    return self.reply(404, {"error": "That version is not in this article's history."})
+                    return self.reply(404, {"error": "That draft is not in this article's history."})
                 if b"\r" in shown.stdout:
-                    return self.reply(422, {"error": "This version has Windows line endings, which this writing space does not keep, "
+                    return self.reply(422, {"error": "This draft has Windows line endings, which this writing space does not keep, "
                                                      "so it cannot come back as a file. Its text stays under From history."})
-                sha = commit_files({REPO_ROOT / path: shown.stdout}, "Bring back version " + Path(path).name, writing_session(who))
+                sha = commit_files({REPO_ROOT / path: shown.stdout}, "Bring back draft " + Path(path).name, writing_session(who))
                 return self.reply(200, dict(draft_entry(path), ok=True, sha=sha))
             if not draft_current(path, body.get("base")):
                 return self.reply(409, {"error": "The draft changed. Open it again before continuing."})
@@ -4420,7 +4420,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if b"\r" in target.read_bytes():
                     return self.reply(422, {"error": CRLF_VERSION})  # it could never be brought back
                 # Put away: the file leaves the list in one commit; its text stays one commit back.
-                sha = commit_files({target: None}, "Put away version " + target.name, writing_session(who))
+                sha = commit_files({target: None}, "Put away draft " + target.name, writing_session(who))
                 return self.reply(200, {"path": path, "ok": True, "sha": sha})
             if action == "hide":
                 if DRAFT_RE.fullmatch(path)[1] != who or type(body.get("hidden")) is not bool:
@@ -4472,13 +4472,13 @@ class Handler(SimpleHTTPRequestHandler):
         if not old_header:
             return self.reply(400, {"error": "The article needs front matter before it can hold variants."})
         if not incoming.strip():
-            return self.reply(400, {"error": "This version is empty, so it cannot become the article."})
+            return self.reply(400, {"error": "This draft is empty, so it cannot become the article."})
         chosen = one_line_name(draft_field(text, "title")) or one_line_name(Path(path).stem[11:].replace("-", " "))
         named = body.get("name")
         kept_name = one_line_name(named) if named is not None else (
             private_names(old).get("variant") or "Before " + chosen)
         if not kept_name or not chosen:
-            return self.reply(400, {"error": "A version name is one line, up to 100 characters."})
+            return self.reply(400, {"error": "A name is one line, up to 100 characters."})
         try:
             new_header = frontmatter_with(old_header, "variant", chosen)
         except ValueError as error:
@@ -4496,7 +4496,7 @@ class Handler(SimpleHTTPRequestHandler):
             changes[target] = None
         people = writing_session(who)
         trailers = session_commit(people)[1] + "\nTaken-from: " + path + "@" + body.get("base")
-        sha = commit_files(changes, "Use the version " + chosen + " as the article; keep " + kept_name + " beside it",
+        sha = commit_files(changes, "Make the draft " + chosen + " the article; keep " + kept_name + " beside it",
                            people, trailers=trailers,
                            writing_save=(article, kept.relative_to(REPO_ROOT).as_posix()))
         kept_path = kept.relative_to(REPO_ROOT).as_posix()
@@ -4950,7 +4950,7 @@ class Handler(SimpleHTTPRequestHandler):
         taken = body.get("taken", [])
         if not isinstance(taken, list) or len(taken) > 3 or not all(isinstance(item, str) and taken_real(item, path) for item in taken):
             return self.reply(400, {"ok": False, "reason": "invalid-taken",
-                                    "error": "taken names up to three versions of this article as path@commit"})
+                                    "error": "taken names up to three texts of this article as path@commit"})
         if taken:
             # A take never brings a CR into the article; the page compares LF text.
             here = REPO_ROOT / path
@@ -5024,7 +5024,7 @@ class Handler(SimpleHTTPRequestHandler):
                 atomic_write(target, submitted)
             except OSError as error:
                 return self.reply(500, {"ok": False, "reason": "write-failed",
-                                        "error": said("The server could not write this version to its disk, so it is not saved yet.", error)})
+                                        "error": said("The server could not write these words to its disk, so they are not saved yet.", error)})
             try:
                 gate = subprocess.run([str(REPO_ROOT / "check.sh"), "--writing-save", path], cwd=str(REPO_ROOT),
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -5057,7 +5057,7 @@ class Handler(SimpleHTTPRequestHandler):
             if failure and not self.committed(path, current_sha, submitted):
                 atomic_write(target, before)
                 return self.reply(500, {"ok": False, "reason": "commit-failed",
-                                        "error": said("The server could not record this version in the article’s history, so it is not saved yet.", failure)})
+                                        "error": said("The server could not record these words in the article’s history, so they are not saved yet.", failure)})
             sha = git("rev-parse", "HEAD").stdout.strip()
             media = served_media(piece_folder(path))
             HELD[(path, hashlib.sha256(submitted).hexdigest())] = held

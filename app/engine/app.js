@@ -2236,7 +2236,7 @@
     form.appendChild(formRow);
 
     var row = line('div', 'castor-who-row');
-    var go = pick(saver.writerUnknown ? 'Save this version' : 'Start writing', function () {
+    var go = pick(saver.writerUnknown ? 'Save these words' : 'Start writing', function () {
       if (!hasFounder(picked)) {
         problem.textContent = tickWriterLine();
         problem.hidden = false;
@@ -2514,7 +2514,7 @@
     if (['unsaved', 'offline', 'dirty', 'refused'].indexOf(saver.state) >= 0) {
       panel.appendChild(pick('Try saving now', function () { retryNow(true); }));
     }
-    if (saver.state === 'conflict') panel.appendChild(pick('Compare versions', showConflict));
+    if (saver.state === 'conflict') panel.appendChild(pick('Compare both', showConflict));
     if (saver.state === 'stale') panel.appendChild(pick('Open current article', function () { reloadLive(); }));
     if (signedOut) panel.appendChild(pick('Sign in again', Castor.signin));
     if (Castor.keep && saver.path) {
@@ -2925,7 +2925,7 @@
           if (heldAt && heldAt.restored && cached && heldAt.restored.base !== cached.sha) {
             whenWhoClosed(function () { offerOfflineKept(heldAt.restored, path); });
           }
-          retryLater('offline', 'Showing the prepared copy. The live version has not been checked; your unsent words remain on this device.');
+          retryLater('offline', 'Showing the prepared copy. The live article has not been checked; your unsent words remain on this device.');
           return { markdown: p.markdown, sha: saver.base, offline: true };
         }
         // Metadata may move without the text moving. Updating it must not
@@ -3000,7 +3000,7 @@
         drainSoon(0);
         return { markdown: p.markdown, sha: latest.sha };
       }, function () {
-        if (saver.path === path && attachment === saveAttachment) reattachLater('The page could not ask the server which version it is showing. What you type is kept on this device.');
+        if (saver.path === path && attachment === saveAttachment) reattachLater('The page could not ask the server which save it is showing. What you type is kept on this device.');
         return null;
       })
       .then(function (server) {
@@ -3307,7 +3307,7 @@
         });
       }
       var head = offline ? entry.at > 1 ? 'Your unsent copy from ' + when(entry.at) + ' is on this device.' : 'An earlier unsent copy is on this device.'
-        : entry.at > 1 ? 'Your unsaved version from ' + when(entry.at) + ' is kept on this device.' : 'An earlier unsaved copy is kept on this device.';
+        : entry.at > 1 ? 'Your unsaved words from ' + when(entry.at) + ' are kept on this device.' : 'An earlier unsaved copy is kept on this device.';
       card = keptNotice(head, keptDescription(entry, shown), offline ? [['Open my unsent copy', open]] : [['Put it back', open], ['Discard', discard]]);
       card.setAttribute('data-kept-choice', '');
       return true;
@@ -3515,7 +3515,7 @@
           setSave('refused', refusalMessage(refusal, editorSource()) + kept, refusal.rule, refusal);
           return;
         }
-        setSave('refused', 'The project’s format check refused this version. Keep writing and the next pause tries again.' + kept, 'format check');
+        setSave('refused', 'The project’s format check refused these words. Keep writing and the next pause tries again.' + kept, 'format check');
         return;
       case 'invalid-who':
         setSave('refused', 'The server did not accept the names of who is writing. Click the initials beside this word to check them.' + kept, 'who is writing');
@@ -3560,7 +3560,7 @@
     var rule = none ? 'this article takes no ' + r.rule + ' (write a ' + none[1] + ')' : r.rule + (r.why ? ' (' + r.why + ')' : '');
     var words = r.line ? refusalQuote(text, r) : '';
     // Words that end a sentence end it inside the quote: no second full stop after it.
-    return ((lead == null ? 'The project’s check refused this version: ' : lead) + rule + (r.line ? ', line ' + r.line + (words ? ': “' + words + '”' : '') : '') +
+    return ((lead == null ? 'The project’s check refused these words: ' : lead) + rule + (r.line ? ', line ' + r.line + (words ? ': “' + words + '”' : '') : '') +
       (/[.!?…]$/.test(words) ? ' ' : '. ') + (tail == null ? 'Change it and the next pause saves.' : tail)).trim();
   }
 
@@ -3681,20 +3681,20 @@
   function conflictWith(body) {
     saver.conflict = { sha: body.sha || '', markdown: typeof body.markdown === 'string' ? body.markdown : null };
     if (Castor.keep && keepOn()) Castor.keep.now();
-    setSave('conflict', 'This article was saved elsewhere after you opened it. Nothing was overwritten, and your version is kept on this device.');
+    setSave('conflict', 'This article was saved elsewhere after you opened it. Nothing was overwritten, and your words are kept on this device.');
     showConflict();
   }
   function showConflict() {
     var c = saver.conflict, path = saver.path;
     if (!c) return;
     if (!c.sha || c.markdown === null) {
-      keptNotice('Not saved: this article changed elsewhere', 'Your version is kept on this device. Open the article again to see both.', [
+      keptNotice('Not saved: this article changed elsewhere', 'Your words are kept on this device. Open the article again to see both.', [
         ['Open it again', function () { closeKeptNotice(); reloadLive(); }]
       ]);
       return;
     }
     keptNotice('Not saved: this article changed elsewhere',
-      'Your version is kept on this device. Keep mine saves it on top of the newer one, which stays in the history. Discard mine shows the newer one.', [
+      'Your words are kept on this device. Keep mine saves them on top of the newer text, which stays in the history. Discard mine shows the newer text.', [
         ['Keep mine', function () {
           closeKeptNotice();
           if (saver.path !== path || saver.conflict !== c) return;
@@ -5026,7 +5026,7 @@
     try { profile = JSON.parse(text); } catch (e) { return refuse('That file is not a preference profile.'); }
     if (!plainObject(profile) || Object.keys(profile).sort().join() !== 'app,preferences,version' ||
         profile.app !== PROFILE_NAME || profile.version !== PROFILE_VERSION || !plainObject(profile.preferences)) {
-      return refuse('That file is not a preference profile this version of Descant reads.');
+      return refuse('That file is not a preference profile Descant can read.');
     }
     var names = Object.keys(profile.preferences);
     if (!names.length || names.length > Object.keys(PROFILE_FIELDS).length) return refuse('That profile has the wrong number of settings.');

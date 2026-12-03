@@ -326,7 +326,7 @@
     }, handleOf: function () { return gate.handle; } });
   }
 
-  // A modal dialog pane (Publish, Share, the publish state, Versions' finish...). Escape, a tap on the
+  // A modal dialog pane (Publish, Share, the publish state, Drafts' finish...). Escape, a tap on the
   // backdrop, a pull and every close() from the code take the same leave.
   function dialog(d, opts) {
     if (!d || d._castorSheetGate) return d;

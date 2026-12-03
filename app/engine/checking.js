@@ -198,7 +198,7 @@
     var root = S.root; if (!root) return; captureRequest();
     if (!force && S.requestField && DOC.activeElement === S.requestField && S.requestOwner === S.review) {
       S.deferredRender = true;
-      S.status.textContent = !valid() ? 'Earlier version. Paragraph changed. Check again before editing.' : S.message;
+      S.status.textContent = !valid() ? 'Out of date. Paragraph changed. Check again before editing.' : S.message;
       S.actionButtons.forEach(function (item) { item.node.disabled = !valid() || item.mutation && editor().isReadOnly && editor().isReadOnly(); });
       return;
     }
@@ -208,7 +208,7 @@
     S.status = el('p', 'checking-status', S.message); S.status.setAttribute('role', 'status'); root.appendChild(S.status);
     if (!S.review) { root.appendChild(el('p', null, 'Put the caret in one paragraph, then choose Check paragraph.')); return; }
     var review = S.review;
-    if (!valid()) root.appendChild(el('p', 'checking-stale', 'Earlier version. Paragraph changed. Check again before editing.'));
+    if (!valid()) root.appendChild(el('p', 'checking-stale', 'Out of date. Paragraph changed. Check again before editing.'));
     if (!review.findings.length) root.appendChild(el('p', null, 'No local findings. Facts, argument and meaning have not been checked.'));
     else if (S.view === 'all') review.findings.forEach(function (f, i) { renderFinding(root, f, i === S.active); });
     else {
@@ -237,7 +237,7 @@
     Castor.panels.register('checking', { title: 'Paragraph check', ready: true, mount: function (root) { S.root = root; root.className = 'checking-panel'; render(); } });
     if (Castor.bus && Castor.bus.on) {
       Castor.bus.on('doc:change', function () { if (S.applying) return; if (S.undo && editor().getCurrentSource() !== S.undo.fullSource) S.undo.active = false; if (S.review) { if (!valid()) S.review.invalidated = true; if (shown()) render(); } });
-      Castor.bus.on('piece:open', function () { if (S.undo) S.undo.active = false; if (S.review) { S.review.invalidated = true; S.message = 'Earlier version. Check the current paragraph again.'; if (shown()) render(); } });
+      Castor.bus.on('piece:open', function () { if (S.undo) S.undo.active = false; if (S.review) { S.review.invalidated = true; S.message = 'Out of date. Check the current paragraph again.'; if (shown()) render(); } });
       Castor.bus.on('layout', function () { var open = shown(); if (open && !S.shown) render(); S.shown = open; });
     }
     return api;

@@ -335,7 +335,7 @@ class Publication:
             if command(self.source, 'git', 'status', '--porcelain', '--', source_path):
                 raise Refused('Save the approved image before preparing publication.', 409)
             result = subprocess.run(['git', '-C', str(self.source), 'show', sha + ':' + source_path], capture_output=True)
-            if result.returncode: raise Refused('An approved image is missing from the saved version.')
+            if result.returncode: raise Refused('An approved image is missing from the saved text.')
             blob = result.stdout
             valid = blob.startswith((b'\x89PNG\r\n\x1a\n', b'\xff\xd8\xff', b'GIF87a', b'GIF89a')) or (blob[:4] == b'RIFF' and blob[8:12] == b'WEBP')
             if not valid or len(blob) > 3 * 1024 * 1024: raise Refused('An approved image is invalid or larger than 3 MB.')
@@ -447,7 +447,7 @@ class Publication:
     def commit_release(self, identifier, who, confirmed):
         self.founder(who)
         if confirmed is not True:
-            raise Refused('Confirm Publish this version first.', 403)
+            raise Refused('Confirm Publish this text first.', 403)
         record = self.record(identifier)
         if not record.get('viewed'):
             raise Refused('Open the private preview before publishing.', 409)

@@ -13,7 +13,7 @@
       function (error) { activity(-1); throw error; });
   }
   function time(at) {
-    // 24-hour, as the rest of the app (Versions): never "03:41:01 PM" in an American-language browser.
+    // 24-hour, as the rest of the app (Drafts): never "03:41:01 PM" in an American-language browser.
     return at ? new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
   }
   function describe(s) {

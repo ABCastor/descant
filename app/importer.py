@@ -416,7 +416,7 @@ def write(item, who, app, people):
     record = {"source": item["source"], "key": item["key"], "fingerprint": item["fingerprint"],
               "article": article_sha, "materials": dict(sorted(written_materials.items())), "imported": today}
     changes[folder / RECORD] = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    verb = {"new": "Import", "update": "Update", "edited": "Add a version of"}[state]
+    verb = {"new": "Import", "update": "Update", "edited": "Add a draft of"}[state]
     subject = "%s %s from %s" % (verb, folder.name, label)
     try:
         sha = app.commit_files(changes, subject, people, writing_save=article.relative_to(app.REPO_ROOT).as_posix())

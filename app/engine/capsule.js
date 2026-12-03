@@ -122,7 +122,7 @@
       var count = w.querySelector('.count');
       if (!count) { count = doc.createElement('span'); count.className = 'count'; w.appendChild(count); }
       var value = String(counts[id] || 0); if (count.textContent !== value) count.textContent = value;
-      // Open versions show Versions in every preset, so a rewrite beside the article is never missed.
+      // Open drafts show Drafts in every preset, so a rewrite beside the article is never missed.
       if (id === 'drafts') { if (counts[id]) w.setAttribute('data-open', ''); else w.removeAttribute('data-open'); }
     });
   }
