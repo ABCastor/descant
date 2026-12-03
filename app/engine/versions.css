@@ -232,3 +232,6 @@
 @media (prefers-reduced-motion: reduce) {
   .cw-vmark, .cw-vicon, .cw-vops, #cw-vtip, .cw-vtoast, .cw-vline { transition: none !important; }
 }
+
+/* The Versions switch in Settings: its count of passages with versions goes on a line of its own. */
+#set-versions-hint { white-space: pre-line; }

@@ -317,8 +317,26 @@
 
   function read(key, fallback) { try { var v = global.localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
   function write(key, value) { try { global.localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } }
-  function prefs() { if (!S.prefs) S.prefs = Object.assign({ fork: false, liked: false }, read(PREFS, {})); return S.prefs; }
+  /* `shown` is the Versions switch in Settings: off (as Descant ships, like the old whole-article
+     Versions word, which "Tools in More: Few" hid), the article shows no marks and no version controls.
+     Off changes nothing kept: versions stay in their files, agents still add them, the article's words
+     are the kept version's words as always, and Settings counts the passages that have versions.
+     New version (the menu, the phone bar, Alt+Enter) turns it on, so selecting words is never a dead end. */
+  function prefs() { if (!S.prefs) S.prefs = Object.assign({ fork: false, liked: false, shown: false }, read(PREFS, {})); return S.prefs; }
   function setPref(name, value) { prefs()[name] = value; write(PREFS, S.prefs); }
+  function shown() { return !!prefs().shown; }
+  function setShown(on) {
+    on = !!on;
+    if (shown() === on) { paintSettings(); return on; }
+    setPref('shown', on);
+    if (!on) { S.open = null; S.run = null; hideTip(); }
+    if (on && !S.data && articlePath() && !reviewing()) load(); else render();
+    paintSettings();
+    if (Castor.bus && Castor.bus.emit) Castor.bus.emit('versions:shown', { on: on });
+    return on;
+  }
+  // New version asked for while the switch is off: it turns on first. Returns the words that say so.
+  function turnOn() { if (shown()) return ''; setShown(true); return 'Versions are on. '; }
 
   function reviewing() { return !!(Castor.role && Castor.role.reviewer); }
   function who() { return Castor.who && Castor.who.get ? Castor.who.get() : ''; }
@@ -420,14 +438,14 @@
       if (asked !== S.loading) return;
       if (e.status === 404 || e.status === 403) { S.data = null; render(); return; }
       // The versions could not be read (a folder needs repair, the server failed): say so, never silence.
-      if (!e.offline) toast('Versions of this article could not be loaded: ' + e.message, null);
+      if (!e.offline && shown()) toast('Versions of this article could not be loaded: ' + e.message, null);
     });
   }
   function act(payload, done) {
     if (S.busy) return Promise.resolve(null);
     S.busy = true; paintBusy();
     var path = S.path;
-    return call(payload).then(function (body) {
+    return (S.running = call(payload).then(function (body) {
       if (S.path !== path) return null;              // another article was opened meanwhile
       if (body && body.versions) adopt(body.versions);
       return done ? done(body) : body;
@@ -436,8 +454,10 @@
       // The article or its versions changed elsewhere: show them as they are now.
       if (e.status === 409 && S.path === path) load();
       return null;
-    }).then(function (x) { S.busy = false; paintBusy(); return x; });
+    }).then(function (x) { S.busy = false; paintBusy(); return x; }));
   }
+  // Resolves once no action is on its way (another may have started meanwhile: it is waited for too).
+  function whenIdle() { return S.busy && S.running ? S.running.then(whenIdle, whenIdle) : Promise.resolve(); }
   // Unsaved typing in the article first: a version action reads the article as the server has it.
   function savedArticle() {
     if (!Castor.saver || !Castor.saver.flush) return Promise.resolve({ base: '' });
@@ -478,7 +498,7 @@
       var next = mapSpan(span, edit, before);
       // The kept words themselves changed (a replacement of the same length too).
       var touched = before.slice(span.start, span.end) !== after.slice(next.start, next.end);
-      if (touched && prefs().fork && !S.forkedKept[p.id + '#' + p.kept]) forks.push({ p: p, text: before.slice(span.start, span.end) });
+      if (touched && shown() && prefs().fork && !S.forkedKept[p.id + '#' + p.kept]) forks.push({ p: p, text: before.slice(span.start, span.end) });
       S.spans[p.id] = next;
     });
     S.source = after;
@@ -648,13 +668,13 @@
   var A = {
     open: function (id) { openOnly(id); render(); focusSel('[data-vt="fold"]'); },
     fold: function (id) { S.open = null; S.run = null; render(); focusSel('.cw-vmark[data-passage="' + id + '"]'); },
-    add: function (id, from) {
+    add: function (id, from, lead) {
       var p = passage(id); if (!p) return;
       var base = from || p.kept;
       return act({ action: 'add', passage: id, from: base, text: textOf(p, base) }, function (body) {
         openOnly(id); S.born[key(id, body.stem)] = true; render();
         focusField(id, body.stem, 'end');
-        toast('New version ' + letter(passage(id), body.stem) + (from && from !== p.kept ? ', copied from ' + letter(passage(id), from) : '') + ': change any word.', null);
+        toast((lead || '') + 'New version ' + letter(passage(id), body.stem) + (from && from !== p.kept ? ', copied from ' + letter(passage(id), from) : '') + ': change any word.', null);
       });
     },
     keep: function (id, stem, why) {
@@ -744,6 +764,13 @@
   };
   function postNote() {
     var d = S.draft; if (!d || !d.text.trim()) return;
+    /* Posted while another action is still on its way (a slow server, the comment before this one):
+       it goes once that one is done, never dropped. Until then its words stay in the box. */
+    if (S.busy) {
+      if (d.queued) return d.queued;
+      var path = S.path;
+      return (d.queued = whenIdle().then(function () { d.queued = null; if (S.path === path && S.draft === d) return postNote(); }));
+    }
     var on = d.on === 'all' ? 'all' : d.on.split(','), sent = d.text;
     write(COMPOSER, { path: S.path, passage: d.passage, on: d.on, text: d.text });
     return act({ action: 'comment', passage: d.passage, on: on, text: sent.trim() }, function () {
@@ -767,7 +794,8 @@
     if (!at || at.refused) { toast(at && at.refused ? 'Versions are for the article’s words, not its front matter.' : 'Select some words first.', null); return true; }
     var same = current.filter(function (c) { return c.start === at.start && c.end === at.end; })[0];
     if (e.hideSelectionMenu) e.hideSelectionMenu();
-    if (same) { A.add(same.id); return true; }
+    var lead = turnOn();
+    if (same) { A.add(same.id, null, lead); return true; }
     var selectedIn = S.source, path = S.path;
     savedArticle().then(function (snapshot) {
       if (S.path !== path || source() !== selectedIn) throw new Error('The article changed while saving. Select the words again.');
@@ -775,7 +803,7 @@
         respan(); openOnly(body.passage); S.born[key(body.passage, body.stem)] = true; render();
         try { global.getSelection().removeAllRanges(); } catch (err) { /* nothing selected any more */ }
         focusField(body.passage, body.stem, 'end');
-        toast('New version ' + letter(passage(body.passage), body.stem) + ' of the words you selected. The article keeps ' + letter(passage(body.passage), passage(body.passage).kept) + '.', null);
+        toast(lead + 'New version ' + letter(passage(body.passage), body.stem) + ' of the words you selected. The article keeps ' + letter(passage(body.passage), passage(body.passage).kept) + '.', null);
       });
     }).catch(function (err) { toast(err.message, null); });
     return true;
@@ -817,7 +845,8 @@
   function render() {
     if (!D.body) return;
     var a = article();
-    if (!S.data || !available() || !a) { clear(); return; }
+    if (!shown()) { S.open = null; S.run = null; }
+    if (!S.data || !available() || !a || !shown()) { clear(); return; }
     if (S.open && !passage(S.open)) { S.open = null; S.run = null; }
     renderStack();
     renderLost();
@@ -842,7 +871,8 @@
   function clear() {
     [S.layer, S.slot, S.tools, S.lostEl].forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
     S.layer = S.slot = S.tools = S.lostEl = null;
-    var col = article(); if (col) col.removeAttribute('data-has-versions');
+    var col = article(); if (col) { col.removeAttribute('data-has-versions'); col.removeAttribute('data-versions-open'); }
+    if (global.CSS && CSS.highlights) CSS.highlights.delete('cw-version-kept');
     paintSettings();
   }
 
@@ -882,6 +912,7 @@
     return null;
   }
   function place() {
+    if (!shown() || !S.data || !available()) return;
     var layer = ensureLayer(); if (!layer) return;
     // A phone's margin is too narrow for the letters: an article with versions takes the gutter (versions.css).
     var col = article();
@@ -1304,7 +1335,7 @@
     var page = article(); if (!page || !(page.contains(t) || t === D.body)) return;
     if (fromSelection()) { e.preventDefault(); e.stopPropagation(); return; }
     var p = passageAtCaret();
-    if (p) { e.preventDefault(); e.stopPropagation(); A.add(p.id); }
+    if (p) { e.preventDefault(); e.stopPropagation(); A.add(p.id, null, turnOn()); }
   }
   function onLayerKey(e) {
     var b = e.target.closest && e.target.closest('.cw-vmark');
@@ -1388,6 +1419,19 @@
   /* ------------------------------------------------------------- Settings */
 
   function paintSettings() {
+    var on = shown(), sw0 = D.getElementById('set-versions');
+    if (sw0 && sw0.checked !== on) sw0.checked = on;
+    var hint = D.getElementById('set-versions-hint');
+    if (hint) {
+      var waiting = S.data && S.data.path === S.path ? passages().length : 0;
+      // Off, nothing is invisible for ever: the switch says how many passages here have versions.
+      hint.textContent = 'Show other wordings of a passage beside it.' + (!on && waiting ? '\n' + (waiting === 1 ? '1 passage in this article has' : waiting + ' passages in this article have') + ' versions.' : '');
+    }
+    // The settings of versions show only while versions do.
+    ['set-version-typing', 'set-version-liked', 'set-version-download', 'set-nav-set-version-typing'].forEach(function (id) {
+      var el = D.getElementById(id), row = el && (el.classList.contains('set-row') ? el : el.closest && el.closest('.set-row'));
+      if (row && row.hidden === on) row.hidden = !on;
+    });
     var sel = D.getElementById('set-version-typing'); if (sel && sel.value !== (prefs().fork ? 'fork' : 'change')) sel.value = prefs().fork ? 'fork' : 'change';
     var sw = D.getElementById('set-version-liked'); if (sw) sw.checked = !!prefs().liked;
     var n = choicesCount(), count = D.getElementById('set-version-choices');
@@ -1396,6 +1440,8 @@
   }
   function choicesCount() { return passages().reduce(function (n, p) { return n + (p.choices || []).length; }, 0); }
   function wireSettings() {
+    var sw0 = D.getElementById('set-versions');
+    if (sw0 && !sw0._versions) { sw0._versions = true; sw0.addEventListener('change', function () { setShown(!!sw0.checked); }); }
     var sel = D.getElementById('set-version-typing');
     if (sel && !sel._versions) { sel._versions = true; sel.addEventListener('change', function () { setPref('fork', sel.value === 'fork'); S.born = {}; S.forkedKept = {}; paintSettings(); }); }
     var sw = D.getElementById('set-version-liked');
@@ -1463,6 +1509,9 @@
     if (D.fonts && D.fonts.ready) D.fonts.ready.then(schedulePaint);
     wireTips();
     wireSettings();
+    var C = Castor.commands;
+    if (C && C.register) C.register({ id: 'view.versions', title: 'Versions', hint: 'show or hide other wordings of a passage beside it', section: 'View',
+      run: function () { setShown(!shown()); } });
     var draft = read(COMPOSER, null);
     if (draft && draft.text) S.draft = { passage: draft.passage, on: draft.on, text: draft.text, path: draft.path };
     global.setTimeout(load, 0);
@@ -1473,10 +1522,12 @@
     mount: mount,
     available: function () { return available() && !readOnly(); },
     fromSelection: fromSelection,
+    shown: shown,
+    setShown: setShown,
     load: load,
     render: render,
     open: function (id) { A.open(id); },
-    state: function () { return { path: S.path, open: S.open, comparing: !!S.run, passages: passages().map(function (p) { return { id: p.id, kept: p.kept, span: S.spans[p.id] || null, versions: p.versions.map(function (v) { return v.letter + (v.hidden ? '-hidden' : '') + (v.archived ? '-archived' : ''); }) }; }), lost: S.lost.slice(), message: S.message, journal: Object.keys(journal()).length }; },
+    state: function () { return { shown: shown(), path: S.path, open: S.open, comparing: !!S.run, passages: passages().map(function (p) { return { id: p.id, kept: p.kept, span: S.spans[p.id] || null, versions: p.versions.map(function (v) { return v.letter + (v.hidden ? '-hidden' : '') + (v.archived ? '-archived' : ''); }) }; }), lost: S.lost.slice(), message: S.message, journal: Object.keys(journal()).length }; },
     liked: liked
   };
 })(typeof window !== 'undefined' ? window : globalThis);

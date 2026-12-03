@@ -5006,7 +5006,9 @@
     touchFormat: { values: [true, false], read: function () { return yesNo('touchFormat', true); },
       write: function (v) { store('touchFormat', v ? '1' : '0'); } },
     agentTray: { values: [true, false], present: function () { return !reviewing() && !!(Castor.agentTray && Castor.agentTray.enabled); },
-      read: function () { return !!Castor.agentTray.enabled(); }, write: function (v) { Castor.agentTray.setEnabled(v); } }
+      read: function () { return !!Castor.agentTray.enabled(); }, write: function (v) { Castor.agentTray.setEnabled(v); } },
+    versions: { values: [true, false], present: function () { return !reviewing() && !!(Castor.versions && Castor.versions.setShown); },
+      read: function () { return !!Castor.versions.shown(); }, write: function (v) { Castor.versions.setShown(v); } }
   };
   function exportProfile() {
     var preferences = {};

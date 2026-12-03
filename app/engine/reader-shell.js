@@ -65,6 +65,11 @@
       var el = doc.getElementById(id), row = el && el.closest ? el.closest('.set-row') : el && el.parentNode;
       if (row) row.hidden = true;
     });
+    // Versions of a passage are the writer's too: the switch and its settings.
+    ['set-versions', 'set-version-typing', 'set-version-liked', 'set-version-download'].forEach(function (id) {
+      var el = doc.getElementById(id), row = el && el.closest ? el.closest('.set-row') : null;
+      if (row) row.hidden = true;
+    });
     doc.querySelectorAll('.set-panels label').forEach(function (label) {
       var input = label.querySelector('input'); if (input && ['outline', 'comments'].indexOf(input.value) < 0) label.hidden = true;
     });
