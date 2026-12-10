@@ -66,8 +66,10 @@
 }
 #app #topbar.mast #castor-tabs::-webkit-scrollbar { display: none; }
 #app #castor-tabs .castor-tab-item {
+  --tab-pad: var(--s3);
+  --tab-close-overhang: 6px;
   position: relative; display: inline-flex; align-items: center; flex: 0 0 auto;
-  height: 32px; max-width: 210px; padding: 0 var(--s1) 0 0; border-radius: 999px;
+  height: 32px; max-width: 210px; gap: 5px; padding-inline: var(--tab-pad); border-radius: 999px;
   color: var(--ink-2); background: transparent;
 }
 #app #castor-tabs .castor-tab-item:hover { background: color-mix(in srgb, var(--wash) 60%, transparent); }
@@ -75,7 +77,7 @@
 #app #castor-tabs .castor-tab-item[hidden], #app #castor-tabs .castor-tabs-more[hidden] { display: none; }
 #app #castor-tabs .castor-tab {
   flex: 0 1 auto; max-width: none; overflow: hidden; opacity: 1;
-  display: flex; align-items: center; min-width: 0; height: 32px; margin: 0; padding: 0 0 0 var(--s3);
+  display: flex; align-items: center; min-width: 0; height: 32px; margin: 0; padding: 0;
   border: 0; background: none; color: inherit; font: 400 13px/1 var(--font-ui); letter-spacing: 0;
 }
 #app #castor-tabs .castor-tab[aria-selected="true"] { font-weight: 600; }
@@ -84,15 +86,22 @@
    descenders back to the clip box. */
 #app #castor-tabs .castor-tab-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-box: trim-both cap alphabetic; padding-block: 5px; margin-block: -5px; }
 #app #castor-tabs .castor-tab-close {
-  position: static; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
-  width: 20px; height: 20px; margin: 0 0 0 var(--s2); padding: 0; border: 0; border-radius: 50%;
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  min-width: 0; width: 20px; height: 20px;
+  margin: 0 calc(-1 * var(--tab-close-overhang)); padding: 0; border: 0; border-radius: 50%;
   background: none; color: var(--ink-3); font-size: 0; line-height: 0;
 }
 #app #castor-tabs .castor-tab-close::before {
-  content: ""; width: 12px; height: 12px; background: currentColor;
-  -webkit-mask: var(--icon-x) center / contain no-repeat; mask: var(--icon-x) center / contain no-repeat;
+  content: ""; width: 8px; height: 8px; background: currentColor;
+  -webkit-mask: var(--icon-x) center / 14px no-repeat; mask: var(--icon-x) center / 14px no-repeat;
 }
-#app #castor-tabs .castor-tab-close:hover { background: var(--wash); color: var(--ink); }
+#app #castor-tabs .castor-tab[aria-selected="true"] + .castor-tab-close { color: var(--ink-2); }
+#app #castor-tabs .castor-tab-item .castor-tab-close:is(:hover, :focus-visible) { color: var(--ink); }
+#app[data-mode="tablet"] #topbar.mast #castor-tabs { height: 44px; }
+#app[data-mode="tablet"] #castor-tabs .castor-tab-item { --tab-close-overhang: 18px; }
+#app[data-mode="tablet"] #castor-tabs :is(.castor-tab, .castor-tab-close, .castor-tab-new, .castor-tabs-more) { height: 44px; }
+#app[data-mode="tablet"] #castor-tabs .castor-tab-close { width: 44px; }
+#app[data-mode="tablet"] #castor-tabs :is(.castor-tab-new, .castor-tabs-more) { min-width: 44px; }
 #app #castor-tabs :is(.castor-tab-new, .castor-tabs-more, .castor-tab-chooser) { flex: 0 0 auto; }
 #app #castor-tabs .castor-tabs-more {
   min-height: 32px; padding: 0 8px; margin: 0; border: 0; border-radius: 6px;
@@ -241,8 +250,10 @@ html[data-keys="off"] #app #topbar.mast #more-sheet #castor-shortcuts { display:
   #app #topbar.mast .descant-share { min-width: 44px; min-height: 44px; }
   #app #footline .topwords .word { min-width: 44px; min-height: 44px; height: 44px; }
   #app #topbar.mast #castor-tabs { height: 44px; }
-  #app #castor-tabs :is(.castor-tab-item, .castor-tab, .castor-tab-new, .castor-tabs-more) { min-width: 44px; min-height: 44px; height: 44px; }
+  #app #castor-tabs .castor-tab-item { --tab-close-overhang: 18px; }
+  #app #castor-tabs :is(.castor-tab, .castor-tab-new, .castor-tabs-more) { height: 44px; }
   #app #castor-tabs .castor-tab-close { width: 44px; height: 44px; }
+  #app #castor-tabs :is(.castor-tab-new, .castor-tabs-more) { min-width: 44px; }
 }
 
 /* The docks float over the page in every mode of this world (cards in a laptop's margin, sheets

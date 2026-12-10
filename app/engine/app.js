@@ -321,7 +321,7 @@
   }
   /* The writer shell names its release. HEAD revalidates it over the network:
      the service worker only handles GET, including its offline fallback. */
-  var release = '', releaseCheckedAt = 0, releaseHiddenAt = null, releaseChecking = false;
+  var release = '', releaseSeen = '', releaseCheckedAt = 0, releaseHiddenAt = null, releaseChecking = false;
   function canCheckRelease() {
     return PUBLIC_WRITER && Castor.role.confirmed && !reviewing() && !signedOut &&
       (!global.navigator || global.navigator.onLine !== false);
@@ -340,34 +340,35 @@
   }
   function safeToReload() {
     if (!canCheckRelease() || !onScreen() || !displayedPath || !liveState ||
-        liveState.path !== displayedPath || saver.path !== displayedPath || !saver.base || saver.timer || saver.inflight ||
-        ['ready', 'saved', 'restored'].indexOf(saver.state) < 0 || editorSource() !== saver.text || compositionActive()) return false;
-    var editor = Castor.editor;
-    if (editor && editor.getCurrentSource && editor.getCurrentSource() !== saver.text) return false;
+        liveState.path !== displayedPath || saver.path !== displayedPath || !editorAtSave()) return false;
     if (Castor.versions && Castor.versions.hasPendingWords && Castor.versions.hasPendingWords()) return false;
     var field = document.activeElement;
     if (field && /^(INPUT|TEXTAREA)$/.test(field.tagName)) return false;
     var overlays = 'dialog[open], [popover], [role="dialog"], [role="alertdialog"], [role="menu"], ' +
-      '#more-sheet, #castor-open-notice, .cw-picker, .changes-screen, .selection-menu[data-open="1"], .cw-vcompose, ' +
+      '#more-sheet, #castor-open-notice, #castor-kept, .cw-picker, .changes-screen, .selection-menu[data-open="1"], .cw-vcompose, ' +
       '#app:is([data-mode="phone"], [data-mode="tablet"]) .dock[data-open="1"]';
     return !Array.prototype.some.call(document.querySelectorAll(overlays), function (el) { return !el.hidden && el.getClientRects().length; });
   }
   function checkRelease() {
-    if (!release || releaseChecking || !canCheckRelease() || !onScreen() || Date.now() - releaseCheckedAt < 60000) return;
+    if (!release || releaseChecking || !canCheckRelease() || !onScreen()) return;
+    var probe = Date.now() - releaseCheckedAt >= 60000;
+    if (!probe && !releaseSeen) return;
     releaseChecking = true;
     var hiddenAt = releaseHiddenAt, revision = recoveryRevision, attachment = saveAttachment;
     function stillSafe() {
       return hiddenAt === releaseHiddenAt && revision === recoveryRevision && attachment === saveAttachment && safeToReload();
     }
-    readRelease().then(function (assets) {
-      if (!assets || assets === release || !stillSafe() || !Castor.keep || !Castor.keep.mine) return;
+    (probe ? readRelease() : Promise.resolve(releaseSeen)).then(function (assets) {
+      // Remember a verified change even when this particular return was busy.
+      releaseSeen = assets && assets !== release ? assets : '';
+      if (!releaseSeen || !stillSafe() || !Castor.keep || !Castor.keep.mine) return;
       return Castor.keep.mine().then(function (entries) {
         if (entries.length || !stillSafe()) return;
         keepPlace(displayedPath);
         rememberPieceUrl(displayedPath);
         global.location.reload();
       });
-    }).catch(function () { /* A later return can try again. */ }).then(function () { releaseChecking = false; });
+    }).catch(function () { if (probe) releaseSeen = ''; }).then(function () { releaseChecking = false; });
   }
   // Reopening is the way back in: the server sends a page without a session to its sign-in,
   // and a page whose session is fine simply opens again.
@@ -2513,25 +2514,81 @@
       problem: keeping ? '' : ['dirty', 'refused', 'conflict', 'stale', 'locked', 'offline'].indexOf(saver.state) >= 0 ? saver.detail || SAVE_WORDS[saver.state] : ''
     });
   }
-  var savePoll = 0;
+  var savePoll = 0, saveFreshness = null;
+  function editorAtSave() {
+    if (!saver.base || saver.timer || saver.inflight || compositionActive() ||
+        ['ready', 'saved', 'restored'].indexOf(saver.state) < 0 || editorSource() !== saver.text) return false;
+    var editor = Castor.editor;
+    return !editor || !editor.getCurrentSource || editor.getCurrentSource() === saver.text;
+  }
+  function refreshOpenPiece(path, evidence, freshness) {
+    function idle() {
+      var field = document.activeElement;
+      return freshness === saveFreshness && path === displayedPath && liveState && liveState.path === path &&
+        onScreen() && editorAtSave() && !document.getElementById('castor-kept') &&
+        !(field && field.closest && field.closest('.cw-vfield, .cw-vcompose')) &&
+        !(Castor.versions && Castor.versions.hasPendingWords && Castor.versions.hasPendingWords());
+    }
+    if (!idle() || freshness.refreshing) return;
+    var now = Date.now(), periodElapsed = now - freshness.checkedAt >= PIECE_CACHE_AGE;
+    var revision = recoveryRevision, base = saver.base, authority = writingAuthority();
+    function stillIdle() {
+      return idle() && base === saver.base && revision === recoveryRevision && authority === writingAuthority();
+    }
+    function refreshVersions(pieceMoved) {
+      var version = evidence.versionsRevision;
+      if (!Castor.versions || !Castor.versions.load ||
+          (!pieceMoved && !periodElapsed && (typeof version !== 'string' || version === freshness.versionsRevision))) return;
+      freshness.versionsRevision = version;
+      return Castor.versions.load();
+    }
+    freshness.refreshing = true;
+    var update = Promise.resolve(false);
+    if (evidence.articleChanged || periodElapsed) {
+      freshness.checkedAt = now;
+      var options = { priority: 'low' };
+      if (global.AbortSignal && global.AbortSignal.timeout) options.signal = global.AbortSignal.timeout(SAVE_TIMEOUT);
+      update = fetchPiece(path, options).then(function (piece) {
+        var versions = piece.versions || [], latest = versions[versions.length - 1];
+        if (!stillIdle() || piece.offline || piece.locked || !latest || !latest.sha || latest.markdown !== piece.markdown) return false;
+        var moved = saver.text !== piece.markdown;
+        applyLive(data, piece);
+        if (data.piece && data.piece.title) document.title = data.piece.title;
+        saver.base = latest.sha;
+        saver.text = piece.markdown;
+        saver.evidence = piece.save || null;
+        if (moved) {
+          var top = els.scroll && els.scroll.scrollTop, y = global.scrollY || 0;
+          saver.typed = false;
+          putText(piece.markdown);
+          if (els.scroll) els.scroll.scrollTop = top;
+          if (global.scrollTo) global.scrollTo(0, y);
+          setSave('ready');
+        } else {
+          renderSaveState();
+          bus.emit('save:state', { state: saver.state });
+        }
+        return moved;
+      });
+    }
+    return update.then(function (moved) {
+      freshness.refreshing = false;
+      if (idle() && (moved || stillIdle())) return refreshVersions(moved);
+    }, function () { freshness.refreshing = false; /* The next status check can try again. */ });
+  }
   function refreshSaveEvidence() {
     if (!Castor.saveStatus || !saver.path || !saver.base || !global.fetch || reviewing() || saver.needsLive) return;
-    var path = saver.path, sha = saver.base;
+    var path = saver.path, sha = saver.base, freshness = saveFreshness;
     return global.fetch('/api/save-status?path=' + encodeURIComponent(path) + '&sha=' + encodeURIComponent(sha), { cache: 'no-store' })
       .then(function (r) { if (!r.ok) throw new Error('save status unavailable'); return r.json(); })
       .then(function (evidence) {
-        if (path !== saver.path || sha !== saver.base) return;
+        if (freshness !== saveFreshness || path !== saver.path || sha !== saver.base) return;
         saver.evidence = evidence;
-        // Save-status also drives the server's background pull. Refresh idle
-        // open tabs periodically: this endpoint proves the requested old commit,
-        // not whether it is still the article's newest one.
         queuePiecePrefetch();
-        var entry = pieceCache.get(path);
-        if (entry && Date.now() - entry.at >= PIECE_CACHE_AGE && !saver.inflight &&
-            !saver.needsLive && editorSource() === saver.text) attachSaver();
         renderSaveState();
+        if (freshness) return refreshOpenPiece(path, evidence, freshness);
       }).catch(function () {
-        if (path !== saver.path || sha !== saver.base) return;
+        if (freshness !== saveFreshness || path !== saver.path || sha !== saver.base) return;
         /* A previous confirmation remains evidence; a missing one stays unknown. */
         if (!saver.evidence) saver.evidence = { shared: { ok: false, reason: 'The server is unreachable. Checking again when it answers.' } };
         renderSaveState();
@@ -2572,7 +2629,11 @@
     if (signedOut) panel.appendChild(pick('Sign in again', Castor.signin));
     if (Castor.keep && saver.path) {
       var path = saver.path;
-      panel.appendChild(pick('Other kept copies', function () { if (saver.path === path) return showKeptCopies(path); }));
+      panel.appendChild(pick('Other kept copies', function () {
+        if (saver.path !== path) return;
+        if (panel.hidePopover) panel.hidePopover();
+        return showKeptCopies(path);
+      }));
     }
   }
   function renderSaveState() {
@@ -2853,7 +2914,9 @@
     if (!Castor.keep) return result;
     if (!await Castor.keep.preserveCurrent(path, result.entries.some(function (entry) { return entry.mine; }))) return { ready: false, entry: null };
     if (!latest || !latest.sha || reviewing() || payload.locked || payload.markdown !== latest.markdown) return result;
-    var top = result.entries.filter(function (entry) { return !entry.confirmed && !entry.unverified && !entry.live && entry.text !== payload.markdown; })[0];
+    var top = result.entries.find(function (entry) {
+      return !entry.confirmed && !entry.unverified && !entry.live && !keptBaseline(entry, payload.markdown, versions);
+    });
     if (top && top.base === latest.sha && recoveryCandidate(top, path, payload.markdown, matchingKeptAt(result.entries, payload.markdown)) && await Castor.keep.adopt(top)) {
       try { result.entries = keptForWriter(await Castor.keep.list(path, { strict: true, includeEvidence: true })); }
       catch (e) { return { ready: false, entry: null }; }
@@ -2920,6 +2983,7 @@
     }
     saver.evidence = null; saver.needsLive = false;
     clearTimeout(savePoll);
+    saveFreshness = null;
     if (PUBLIC_WRITER && !Castor.role.confirmed) {
       if (Castor.editor && Castor.editor.setReadOnly) Castor.editor.setReadOnly(true);
       if (!signedOut) setSave('locked', 'Checking your sign-in. Everything you type stays on this device; the page reopens by itself once you are confirmed.', 'Checking sign-in');
@@ -3012,7 +3076,7 @@
           setSave('ready');
           askAtOpen();
           drainSoon(0);
-          if (editorSource() !== p.markdown) noteChange();
+          if (saver.typed && editorSource() !== p.markdown) noteChange();
           return { markdown: p.markdown, sha: latest.sha };
         }
         var differs = editorSource() !== p.markdown;
@@ -3061,10 +3125,12 @@
         if (saver.asking === attachment) { saver.asking = 0; if (saver.state === 'none') renderSaveState(); }
         if (saver.path !== path || attachment !== saveAttachment) return null;
         if (Castor.saveStatus && saver.path === path) {
+          saveFreshness = { checkedAt: Date.now(), versionsRevision: '', refreshing: false };
           refreshSaveEvidence();
           function poll() {
             if (saver.path !== path || attachment !== saveAttachment) return;
-            refreshSaveEvidence(); savePoll = setTimeout(poll, 5000);
+            if (onScreen()) refreshSaveEvidence();
+            savePoll = setTimeout(poll, 5000);
           }
           savePoll = setTimeout(poll, 5000);
         }
@@ -3088,14 +3154,16 @@
     return saver.writerUnknown ? [] : saver.writer && saver.writer.length ? saver.writer.slice() : whoList();
   }
   function journal() {
-    if (!keepOn()) return;
+    if (!keepOn() || !saver.typed) return;
     var path = saver.path;
     var who = journalWho();
     Castor.keep.note(path, function () {
-      if (saver.path !== path) return null;
+      if (saver.path !== path || !saver.typed) return null;
       // The sheet's fetched version is known before attachment's second read returns.
       var base = saver.base || (opened && opened.path === path ? opened.sha : '');
-      return { text: editorSource(), base: base, who: who };
+      var text = editorSource();
+      var loaded = opened && opened.path === path ? opened.serverText : saver.text;
+      return { text: text, base: base, who: who, baseline: text === loaded };
     });
   }
   bus.on('keep:written', function (info) { if (info && info.path === saver.path) renderSaveState(); });
@@ -3133,30 +3201,39 @@
       if (!current()) return;
       if (Castor.editor && Castor.editor.flush) Castor.editor.flush();
       if (!current()) return;
-      var shown = editorSource(), currentAt = entries.reduce(function (at, e) { return e.text === shown ? Math.max(at, e.at || 0) : at; }, 0);
-      var waiting = [];
+      var shown = editorSource(), currentAt = matchingKeptAt(entries, shown);
+      var waiting = [], archives = [], versions = data.versions || [];
+      var live = liveConfirmed !== false && !saver.needsLive;
       entries.forEach(function (e) {
         // This page is already writing the current article. Its delayed journal
         // is a backup, never a recovery choice over the newer editor buffer.
         if (e.live || e.confirmed || e.unverified) return;
-        if (liveConfirmed !== false && !saver.needsLive && e.text === serverText) { Castor.keep.confirm(path, serverText, Castor.role.publicWriter ? Castor.role.who : undefined); return; }
+        if (live && e.text === serverText) { Castor.keep.confirm(path, serverText, Castor.role.publicWriter ? Castor.role.who : undefined); return; }
         if (e.mine && saver.typed) return;
+        if (keptBaseline(e, serverText, versions)) {
+          // A cached page can suppress a duplicate offer but cannot settle the journal.
+          if (live) archives.push(Castor.keep.archiveBaseline(e));
+          return;
+        }
         if (recoveryCandidate(e, path, shown, currentAt)) waiting.push(e);
       });
-      var top = waiting[0];
-      if (!top) {
-        var notice = document.getElementById('castor-kept');
-        if (notice && notice.hasAttribute('data-kept-choice') && !notice.hasAttribute('data-kept-list') && !notice.hasAttribute('aria-busy')) closeKeptNotice();
-        return;
-      }
-      if (liveConfirmed === false || saver.needsLive) {
-        if (editorSource() !== top.text) return whenWhoClosed(function () { return current() && offerOfflineKept(top, path, currentAt); });
-        return;
-      }
-      if (top.base && top.base === sha && editorSource() === serverText) {
-        return openKeptCopy(top, path, serverText, saveAttachment, false, { currentAt: currentAt });
-      }
-      return whenWhoClosed(function () { return current() && offerKept(top, path, currentAt); });
+      return Promise.all(archives).then(function () {
+        if (!current() || editorSource() !== shown) return;
+        var top = waiting[0];
+        if (!top) {
+          var notice = document.getElementById('castor-kept');
+          if (notice && notice.hasAttribute('data-kept-choice') && !notice.hasAttribute('data-kept-list') && !notice.hasAttribute('aria-busy')) closeKeptNotice();
+          return;
+        }
+        if (!live) {
+          if (shown !== top.text) return whenWhoClosed(function () { return current() && offerOfflineKept(top, path, currentAt); });
+          return;
+        }
+        if (top.base && top.base === sha && shown === serverText) {
+          return openKeptCopy(top, path, serverText, saveAttachment, false, { currentAt: currentAt });
+        }
+        return whenWhoClosed(function () { return current() && offerKept(top, path, currentAt); });
+      });
     }).catch(function (e) { console.error('[castor] journal', e); });
   }
 
@@ -3185,7 +3262,20 @@
   }
 
   function matchingKeptAt(entries, shown) {
-    return entries.reduce(function (at, entry) { return entry.text === shown ? Math.max(at, entry.at || 0) : at; }, 0);
+    return entries.reduce(function (at, entry) { return !entry.baseline && entry.text === shown ? Math.max(at, entry.at || 0) : at; }, 0);
+  }
+
+  function keptParts(text) {
+    var header = /^---\r?\n(?:[^\n]*\n)*?---(?:\r?\n|$)/.exec(text);
+    var length = header ? header[0].length : 0;
+    return { header: text.slice(0, length), body: text.slice(length) };
+  }
+
+  function keptBaseline(entry, serverText, versions) {
+    if (entry.baseline || entry.text === serverText) return true;
+    var base = entry.base && versions.find(function (v) { return v.sha === entry.base && typeof v.markdown === 'string'; });
+    var original = base ? base.markdown : serverText;
+    return typeof original === 'string' && keptParts(entry.text).body === keptParts(original).body;
   }
 
   function eligibleKept(entry, entries) {
@@ -3194,21 +3284,87 @@
   }
 
   function recoveryCandidate(entry, path, shown, at) {
-    if (!entry || entry.unverified || typeof entry.text !== 'string' || shown.indexOf(entry.text) >= 0) return false;
+    if (!entry || entry.unverified || typeof entry.text !== 'string' || shown.indexOf(entry.text) >= 0 ||
+        saver.path === path && keptBaseline(entry, saver.text, data.versions || [])) return false;
     var receipt = Castor.keep && Castor.keep.receipt ? Castor.keep.receipt(path, shown, { activity: true }) : 0;
     if (lastTypedCopy && lastTypedCopy.path === path && lastTypedCopy.text === shown) at = Math.max(at || 0, lastTypedCopy.at);
     return !(entry.at && entry.at < Math.max(at || 0, receipt || 0));
   }
 
   function keptDescription(entry, shown) {
-    var a = Array.from(shown), b = Array.from(entry.text), first = 0, end = 0;
+    var page = keptParts(shown), copy = keptParts(entry.text);
+    var a = Array.from(page.body), b = Array.from(copy.body), first = 0, end = 0;
     while (first < a.length && first < b.length && a[first] === b[first]) first++;
     while (end < a.length - first && end < b.length - first && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
     function words(chars) { var text = chars.join('').replace(/\s+/g, ' ').trim(); return Array.from(text).slice(0, 80).join('') + (Array.from(text).length > 80 ? '…' : ''); }
     var now = words(a.slice(first, a.length - end)), kept = words(b.slice(first, b.length - end));
     var difference = kept && now ? 'This copy has “' + kept + '” where the page has “' + now + '”. '
-      : kept ? 'This copy adds “' + kept + '”. ' : now ? 'This copy leaves out “' + now + '”. ' : 'This copy has different spacing. ';
+      : kept ? 'This copy adds “' + kept + '”. ' : now ? 'This copy leaves out “' + now + '”. '
+        : page.body === copy.body ? 'Article settings differ. ' : 'This copy has different spacing. ';
     return (entry.at > 1 ? 'Kept ' + when(entry.at) + '. ' : 'Kept from an earlier session. ') + difference + 'Opening it keeps the text on this page as another copy first.';
+  }
+
+  var KEPT_HISTORY = 'Every saved version of this article is kept in its history. Open Changes to see them.';
+
+  function keptDiff(card, trigger, shown, text, closed) {
+    var panel = line('section', 'castor-kept-diff');
+    panel.id = 'castor-kept-diff';
+    panel.setAttribute('aria-labelledby', 'castor-kept-diff-title');
+    var header = line('div', 'castor-kept-diff-head');
+    header.setAttribute('data-sheet-handle', '');
+    var title = line('h2', '', 'Differences');
+    title.id = 'castor-kept-diff-title';
+    header.appendChild(title);
+    function close() {
+      var returnFocus = panel.contains(document.activeElement);
+      if (panel.hidePopover && panel.hasAttribute('popover')) panel.hidePopover();
+      panel.remove();
+      trigger.setAttribute('aria-expanded', 'false');
+      if (returnFocus) trigger.focus({ preventScroll: true });
+      closed();
+    }
+    header.appendChild(pick('Close', close));
+    panel.appendChild(header);
+    panel.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
+    });
+
+    var page = keptParts(shown), copy = keptParts(text);
+    if (page.header !== copy.header) panel.appendChild(line('p', 'castor-kept-note', 'Article settings differ.'));
+    panel.appendChild(line('p', 'castor-kept-note', 'Highlighted words are in the device copy. Crossed-out words are on the page.'));
+    function paragraphs(parts) {
+      return Castor.md.parse('\n' + parts.body).blocks
+        .map(function (b) { return { id: b.id, type: b.type, text: b.source }; });
+    }
+    var changes = Castor.diff.blocks(paragraphs(page), paragraphs(copy)).filter(function (change) { return change.kind !== 'same'; });
+    changes.forEach(function (change) {
+      var words = line('p', 'changes-words castor-kept-diff-words');
+      if (change.kind === 'moved') words.appendChild(line('small', 'castor-kept-note', 'Paragraph moved'));
+      change.ops.forEach(function (op, i) {
+        var value = op.text;
+        if (op.op === 'eq' && change.ops.length > 1) {
+          var context = value.match(/\s*\S+|\s+$/g) || [];
+          if (context.length > 16) {
+            var start = i ? context.slice(0, 7).join('') : '';
+            var end = i < change.ops.length - 1 ? context.slice(-7).join('') : '';
+            value = start + ' … ' + end;
+          }
+        }
+        words.appendChild(line(op.op === 'ins' ? 'mark' : op.op === 'del' ? 'del' : 'span', '', value));
+      });
+      panel.appendChild(words);
+    });
+    if (!changes.length && page.body !== copy.body) panel.appendChild(line('p', 'castor-kept-note', 'Paragraph spacing differs.'));
+    panel.appendChild(line('p', 'castor-kept-note', KEPT_HISTORY));
+    var phone = els.app && els.app.getAttribute('data-mode') === 'phone';
+    if (phone && Castor.sheet && panel.showPopover) {
+      panel.setAttribute('popover', 'manual');
+      Castor.sheet.popover(panel, { pulled: close, handle: '[data-sheet-handle]' });
+    }
+    card.appendChild(panel);
+    trigger.setAttribute('aria-expanded', 'true');
+    if (panel.hasAttribute('popover')) panel.showPopover();
+    return close;
   }
 
   function showKeptCopies(path) {
@@ -3265,6 +3421,7 @@
     if (notice) notice.setAttribute('aria-busy', 'true');
     // A prepared page with no typing time must not become newer than real unsent writing.
     var before = { path: path, text: shown, base: saver.base || '', who: saver.writerUnknown ? [] : saver.writer || whoList(),
+      baseline: shown === saver.text,
       at: Castor.keep.receipt(path, shown, { activity: true }) || (lastTypedCopy && lastTypedCopy.path === path && lastTypedCopy.text === shown ? lastTypedCopy.at : 1) };
     var id = 'before-' + Castor.keep.page + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     // Flushes can reuse the fallback key on an IndexedDB abort. Protect its
@@ -3278,8 +3435,8 @@
       if (!unchanged()) return false;
       var currentAt = options.currentAt || 0;
       entries.forEach(function (e) {
-        if (e.text === shown) currentAt = Math.max(currentAt, e.at || 0);
-        if (e.text === shown && JSON.stringify(e.who) === JSON.stringify(before.who)) before.at = Math.max(before.at, e.at || 0);
+        if (!e.baseline && e.text === shown) currentAt = Math.max(currentAt, e.at || 0);
+        if (!e.baseline && e.text === shown && JSON.stringify(e.who) === JSON.stringify(before.who)) before.at = Math.max(before.at, e.at || 0);
       });
       if (!options.explicit && (!eligibleKept(entry, entries) || !recoveryCandidate(entry, path, shown, currentAt))) return false;
       return Castor.keep.importCopies([before], id).then(function (count) {
@@ -3298,7 +3455,7 @@
       });
     }).then(function (entries) {
       if (!Array.isArray(entries) || !unchanged()) return stale();
-      var currentAt = entries.reduce(function (at, e) { return e.text === shown ? Math.max(at, e.at || 0) : at; }, options.currentAt || 0);
+      var currentAt = Math.max(options.currentAt || 0, matchingKeptAt(entries, shown));
       if (!options.explicit && (!eligibleKept(entry, entries) || !recoveryCandidate(entry, path, shown, currentAt))) return stale();
       if (compositionActive()) return stale();
       if (Castor.editor && Castor.editor.flush) Castor.editor.flush();
@@ -3337,7 +3494,7 @@
     function context() { return saver.path === path && attachment === saveAttachment && revision === recoveryRevision && authority === writingAuthority() && session === JSON.stringify(whoList()) && editorSource() === shown && !compositionActive(); }
     return Castor.keep.list(path, { strict: true, includeEvidence: true }).then(keptForWriter).then(function (entries) {
       if (request !== keptOperation || !context()) return false;
-      currentAt = entries.reduce(function (at, e) { return e.text === shown ? Math.max(at, e.at || 0) : at; }, currentAt || 0);
+      currentAt = Math.max(currentAt || 0, matchingKeptAt(entries, shown));
       if (!eligibleKept(entry, entries) || !recoveryCandidate(entry, path, shown, currentAt)) return false;
       var card;
       function open() {
@@ -3361,8 +3518,23 @@
       }
       var head = offline ? entry.at > 1 ? 'Your unsent copy from ' + when(entry.at) + ' is on this device.' : 'An earlier unsent copy is on this device.'
         : entry.at > 1 ? 'Your unsaved words from ' + when(entry.at) + ' are kept on this device.' : 'An earlier unsaved copy is kept on this device.';
-      card = keptNotice(head, keptDescription(entry, shown), offline ? [['Open my unsent copy', open]] : [['Put it back', open], ['Discard', discard]]);
+      var actions = offline ? [['Open my unsent copy', open]] : [['Put it back', open], ['Discard', discard]];
+      var closeDiff, trigger;
+      if (Castor.diff && Castor.md) actions.push(['See the differences', function () {
+        if (!context() || card.hasAttribute('aria-busy')) return;
+        if (closeDiff) closeDiff();
+        else closeDiff = keptDiff(card, trigger, shown, entry.text, function () { closeDiff = null; });
+      }]);
+      card = keptNotice(head, keptDescription(entry, shown), actions);
       card.setAttribute('data-kept-choice', '');
+      if (Castor.diff && Castor.md) {
+        var buttons = card.children[card.children.length - 1].children;
+        trigger = buttons[buttons.length - 1];
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.setAttribute('aria-controls', 'castor-kept-diff');
+      }
+      card.appendChild(line('p', 'castor-kept-note', KEPT_HISTORY));
+      if (!offline) card.appendChild(line('p', 'castor-kept-note', 'Discarded copies stay on this device. Open the save status and choose Other kept copies to reopen them.'));
       return true;
     }).catch(function () { return false; });
   }
@@ -3792,7 +3964,7 @@
     if (!who.length) return;
     Castor.keep.mine().then(keptForWriter).then(function (entries) {
       var next = entries.filter(function (e) {
-        return e.path !== saver.path && e.base && e.who && e.who.length && WRITABLE.test(e.path) && !parked[e.key + '@' + e.at];
+        return !e.baseline && e.path !== saver.path && e.base && e.who && e.who.length && WRITABLE.test(e.path) && !parked[e.key + '@' + e.at];
       })[0];
       if (!next || saver.inflight) return;
       saver.inflight = post(next.path, next.base, next.text, next.who, false).then(function (res) {
@@ -3903,7 +4075,7 @@
     // Comment boxes are captured first: their journal writes are synchronous.
     var notes = Castor.comments && Castor.comments.unsent ? Castor.comments.unsent() : null;
     var path = saver.path, text = editorSource();
-    var onScreen = !!Castor.editor && typeof text === 'string' && text !== saver.text && (saver.typed || saver.text !== null);
+    var onScreen = !!Castor.editor && typeof text === 'string' && text !== saver.text && saver.typed;
     journal();
     var kept = keepOn() && Castor.keep ? Castor.keep.now() : Promise.resolve(!onScreen);
     return Promise.resolve(kept).then(function (stored) {

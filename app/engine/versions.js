@@ -333,6 +333,7 @@
     if (!changed) { paintSettings(); return on; }
     if (!on) { S.open = null; S.run = null; hideTip(); }
     if (on && !S.data && articlePath() && !reviewing()) load(); else render();
+    if (on && passages().some(function (p) { return p.recovered; })) scheduleRecovery();
     paintSettings();
     if (Castor.bus && Castor.bus.emit) Castor.bus.emit('versions:shown', { on: on });
     return on;
@@ -418,6 +419,7 @@
     S.fetched = S.path;
     respan(true);
     render();
+    if (passages().some(function (p) { return p.recovered; })) scheduleRecovery();
   }
   function load() {
     var path = articlePath();
@@ -426,8 +428,10 @@
       // Words typed in a version are already in the device journal; its timers belong to the article left.
       Object.keys(S.saveTimers).forEach(function (k) { global.clearTimeout(S.saveTimers[k]); });
       global.clearTimeout(S.anchorTimer);
+      global.clearTimeout(S.recoveryTimer);
       S.path = path; S.data = null; S.open = null; S.run = null; S.spans = {}; S.local = {}; S.born = {}; S.forkedKept = {};
       S.saveTimers = {}; S.lost = []; S.tray = {}; S.talk = {}; S.anchoring = {};
+      S.lostOpen = false; S.lostPick = null; S.recovering = null;
       if (toastEl) { toastEl.classList.remove('on'); undoFn = null; }
       // A comment being written stays on the device (COMPOSER) and comes back with its own article.
       var kept = read(COMPOSER, null);
@@ -507,6 +511,7 @@
     });
     S.source = after;
     forks.forEach(function (f) { forkKept(f.p, f.text); });
+    if (S.lostPick && shown()) renderLost();
     scheduleAnchor();
     schedulePaint();
   }
@@ -521,20 +526,57 @@
     }).catch(function (e) { S.forkedKept[fkk] = false; toast(e.message, null); });
   }
   // After the article is saved and the writer pauses, each passage's place is written down again.
-  function scheduleAnchor() {
+  function scheduleAnchor(delay) {
     global.clearTimeout(S.anchorTimer);
-    S.anchorTimer = global.setTimeout(refreshAnchors, 6000);
+    S.anchorTimer = global.setTimeout(refreshAnchors, delay == null ? 6000 : delay);
+  }
+  function anchorAt(src, span) {
+    return { quote: src.slice(span.start, span.end),
+      prefix: Array.from(src.slice(Math.max(0, span.start - 128), span.start)).slice(-64).join(''),
+      suffix: Array.from(src.slice(span.end, span.end + 128)).slice(0, 64).join('') };
+  }
+  function sameAnchor(a, b) { return a.quote === b.quote && a.prefix === b.prefix && a.suffix === b.suffix; }
+  function scheduleRecovery(delay) {
+    global.clearTimeout(S.recoveryTimer);
+    S.recoveryTimer = global.setTimeout(recoverAnchor, delay || 0);
+  }
+  function recoverAnchor() {
+    if (!S.data || !Castor.saver || !shown() || readOnly() || S.recovering) return;
+    var snap = Castor.saver.snapshot();
+    if (!snap.clean || snap.path !== S.path || S.busy) { scheduleRecovery(6000); return; }
+    if (snap.base !== S.data.articleSha) return;
+    var p = S.lost.map(passage).find(function (p) { return p.recovered && live(p).length > 1; });
+    if (!p) return;
+    var path = S.path, request = S.recovering = {};
+    call(Object.assign({ action: 'anchor', passage: p.id, articleBase: snap.base, previousAnchor: p.anchor, recover: true }, p.recovered), path).then(function (body) {
+      if (S.recovering !== request || S.path !== path) return;
+      var current = passage(p.id), confirmed = body.versions.passages.find(function (item) { return item.id === p.id; });
+      if (current && confirmed && sameAnchor(current.anchor, p.anchor)) {
+        current.anchor = confirmed.anchor;
+        delete current.recovered;
+        respan(true);
+        render();
+      }
+      S.recovering = null;
+      scheduleRecovery();
+    }).catch(function () {
+      if (S.recovering !== request) return;
+      S.recovering = null;
+      var current = passage(p.id);
+      // Re-read on a later visit or reconnect. A refused suggestion still belongs in the list.
+      if (current && sameAnchor(current.anchor, p.anchor)) delete current.recovered;
+      scheduleRecovery();
+    });
   }
   function refreshAnchors() {
     if (!S.data || !Castor.saver) return;
     var snap = Castor.saver.snapshot();
-    if (!snap.clean || snap.path !== S.path) { scheduleAnchor(); return; }
+    if (!snap.clean || snap.path !== S.path || S.busy) { scheduleAnchor(); return; }
     passages().forEach(function (p) {
       var span = S.spans[p.id]; if (!span) return;
-      var quote = S.source.slice(span.start, span.end);
-      var prefix = S.source.slice(Math.max(0, span.start - 64), span.start), suffix = S.source.slice(span.end, span.end + 64);
-      if (quote === p.anchor.quote && prefix === p.anchor.prefix && suffix === p.anchor.suffix) return;
-      var want = { quote: quote, prefix: prefix, suffix: suffix }, sig = JSON.stringify(want), path = S.path;
+      var want = anchorAt(S.source, span);
+      if (sameAnchor(want, p.anchor)) return;
+      var sig = JSON.stringify(want), path = S.path;
       S.anchoring = S.anchoring || {};
       if (S.anchoring[p.id] === sig) return;
       S.anchoring[p.id] = sig;
@@ -869,24 +911,101 @@
     place();
     paintSettings();
   }
-  /* A passage whose words and surroundings are no longer in the article keeps every version, listed
-     at the article's end until its words come back or a writer deletes them. */
+  function lostButton(action, label, tip, id) {
+    return '<button type="button" class="cw-vtext" data-vt="' + action + '" data-vtip="' + esc(tip) + '"' +
+      (id ? ' data-passage="' + esc(id) + '"' : '') + '>' + esc(label) + '</button>';
+  }
+  function eligibleParagraphs() {
+    var e = editor(); if (!e || !e.getBlocks) return [];
+    return blockSpans(e.getBlocks()).filter(function (b) {
+      return b.type === 'p' && S.source.slice(b.start, b.end).trim() && !Object.keys(S.spans).some(function (id) {
+        var s = S.spans[id];
+        return s.start < b.end && b.start < s.end || s.start === s.end && s.start === b.start;
+      });
+    });
+  }
+  function attachLost(id, blockId) {
+    var p = passage(id), b = eligibleParagraphs().find(function (block) { return block.id === blockId; });
+    var path = S.path, src = S.source;
+    if (!p || !b || S.spans[id] || readOnly()) return;
+    return whenIdle().then(savedArticle).then(function (snap) {
+      if (S.path !== path || source() !== src) throw new Error('The article changed. Choose the paragraph again.');
+      return act(Object.assign({ action: 'anchor', passage: id, articleBase: snap.base, previousAnchor: p.anchor }, anchorAt(src, b)), function () {
+        S.lostPick = null;
+        openOnly(id);
+        render();
+        var btn = S.tools && S.tools.querySelector('[data-vt="fold"]');
+        if (btn) btn.focus();
+        toast('Versions attached to the paragraph.', null);
+      });
+    }).catch(function (e) { toast(e.message, null); });
+  }
+  function archiveLost(id, archived, stems) {
+    var p = passage(id); if (!p || readOnly()) return;
+    stems = stems || p.versions.filter(function (v) { return v.stem !== p.kept && v.archived !== archived; }).map(function (v) { return v.stem; });
+    if (!stems.length) return;
+    return act({ action: 'archive', passage: id, stems: stems, archived: archived }, function () {
+      focusLost('[data-passage="' + id + '"][data-vt="' + (archived ? 'restoreLost' : 'archiveLost') + '"]');
+      toast(archived ? 'Versions archived.' : 'Versions restored.', function () { archiveLost(id, !archived, stems); });
+    });
+  }
+  function focusLost(selector) {
+    var control = S.lostEl && S.lostEl.querySelector(selector);
+    if (control) control.focus({ preventScroll: true });
+  }
+  /* The editor may replace all its children on a repaint. Keep this line in the same scroll area,
+     just after the editor, so a phone layout or mode change cannot wipe it out. */
   function renderLost() {
     var a = article(), list = S.lost.map(passage).filter(Boolean);
-    if (!list.length) { if (S.lostEl && S.lostEl.parentNode) S.lostEl.parentNode.removeChild(S.lostEl); S.lostEl = null; return; }
-    if (!S.lostEl) { S.lostEl = D.createElement('section'); S.lostEl.className = 'cw-versions-lost'; S.lostEl.setAttribute('data-castor-ui', 'versions'); S.lostEl.setAttribute('contenteditable', 'false'); wire(S.lostEl); }
-    S.lostEl.setAttribute('aria-label', 'Versions whose passage moved');
-    S.lostEl.innerHTML = '<h2 class="cw-vlost-h">' + svg('versions') + 'Versions whose passage moved</h2><p class="cw-vlost-p">Their words are no longer in the article. Every version is kept here; copy the one you want back into the text.</p>' +
-      list.map(function (p) {
-        return '<div class="cw-vlost-item" data-passage="' + esc(p.id) + '">' + p.versions.map(function (v) {
-          return '<div class="cw-vlost-v"><b>' + esc(v.letter) + (v.stem === p.kept ? ' (was kept)' : '') + '</b> <span>' + rendered(v.text) + '</span></div>';
-        }).join('') + '</div>';
-      }).join('');
-    if (S.lostEl.parentNode !== a || a.lastElementChild !== S.lostEl && a.lastElementChild !== S.layer) a.appendChild(S.lostEl);
+    if (!list.length) {
+      if (S.lostEl) S.lostEl.remove();
+      S.lostEl = null; S.lostOpen = false; S.lostPick = null;
+      return;
+    }
+    if (!S.lostEl) {
+      S.lostEl = D.createElement('section'); S.lostEl.className = 'cw-versions-lost page-column';
+      S.lostEl.setAttribute('data-castor-ui', 'versions'); S.lostEl.setAttribute('contenteditable', 'false');
+      S.lostEl.setAttribute('aria-label', 'Versions without a passage');
+      wire(S.lostEl);
+      S.lostEl.addEventListener('change', function (e) {
+        if (!e.target.matches('.cw-vlost-pick') || !e.target.value) return;
+        var paragraph = e.target.value;
+        e.target.value = '';
+        attachLost(e.target.dataset.passage, paragraph);
+      });
+    }
+    var count = list.reduce(function (sum, p) { return sum + (live(p).length > 1 ? live(p).length : 0); }, 0);
+    var line = count ? plural(count, 'version') + ' without a passage' : 'Archived versions without a passage';
+    var html = '<button type="button" class="cw-vlost-toggle" data-vt="lost" data-vtip="' +
+      (S.lostOpen ? 'Close the list' : 'Review versions without a passage') + '" aria-expanded="' + !!S.lostOpen +
+      '" aria-controls="cw-vlost-list">' + line + '</button><div id="cw-vlost-list"' + (S.lostOpen ? '' : ' hidden') + '>';
+    if (S.lostOpen) html += list.map(function (p) {
+      var picked = S.lostPick === p.id, active = live(p).length > 1;
+      var options = picked ? eligibleParagraphs() : [];
+      var picker = options.length ? '<select class="cw-vlost-pick" aria-label="Choose a paragraph" data-vtip="Attach to a paragraph" data-passage="' + esc(p.id) + '">' +
+        '<option value="" disabled selected>Choose a paragraph</option>' + options.map(function (b) {
+          var words = S.source.slice(b.start, b.end).replace(/\s+/g, ' ').trim();
+          return '<option value="' + esc(b.id) + '">' + esc(words.length > 100 ? words.slice(0, 100) + '…' : words) + '</option>';
+        }).join('') + '</select>' : picked ? '<p class="cw-vlost-meta">No unoccupied paragraph to attach to.</p>' : '';
+      return '<div class="cw-vlost-item" data-passage="' + esc(p.id) + '">' + p.versions.map(function (v) {
+        var ns = threadsOn(p, v.stem);
+        return '<div class="cw-vlost-v"><span class="cw-vlost-meta"><b>' + esc(v.letter) + '</b>' + provHtml(v) +
+          (v.stem === p.kept ? 'Previously kept' : v.archived ? 'Archived' : v.hidden ? 'Hidden' : '') + '</span><div>' + rendered(textOf(p, v.stem)) + '</div>' +
+          (ns.length ? '<ul class="cw-vnotes">' + ns.map(function (t) { return noteHtml(t, true); }).join('') + '</ul>' : '') + '</div>';
+      }).join('') + '<div class="cw-vlost-actions">' + (!readOnly() ?
+        lostButton('pickLost', picked ? 'Cancel' : 'Attach to paragraph', picked ? 'Cancel attaching these versions' : 'Choose where these versions belong', p.id) +
+        (active ? lostButton('archiveLost', 'Archive', 'Archive these versions with their comments', p.id) :
+          lostButton('restoreLost', 'Restore', 'Bring back the archived versions', p.id)) : '') +
+        lostButton('leaveLost', 'Keep as is', 'Leave these versions here and close the list', p.id) + '</div>' + picker + '</div>';
+    }).join('');
+    html += '</div>';
+    if (S.lostEl._html !== html) { S.lostEl.innerHTML = html; S.lostEl._html = html; }
+    if (a.nextElementSibling !== S.lostEl) a.after(S.lostEl);
   }
   function clear() {
     [S.layer, S.slot, S.tools, S.lostEl].forEach(function (n) { if (n && n.parentNode) n.parentNode.removeChild(n); });
     S.layer = S.slot = S.tools = S.lostEl = null;
+    S.lostOpen = false; S.lostPick = null;
     var col = article(); if (col) { col.removeAttribute('data-has-versions'); col.removeAttribute('data-versions-open'); }
     if (global.CSS && CSS.highlights) CSS.highlights.delete('cw-version-kept');
     paintSettings();
@@ -930,9 +1049,10 @@
   function place() {
     if (!shown() || !S.data || !available()) return;
     var layer = ensureLayer(); if (!layer) return;
-    // A phone's margin is too narrow for the letters: an article with versions takes the gutter (versions.css).
+    // Reserve the phone gutter only when there is a mark to draw.
     var col = article();
-    if (col && col.hasAttribute('data-has-versions') !== !!passages().length) { if (passages().length) col.setAttribute('data-has-versions', ''); else col.removeAttribute('data-has-versions'); }
+    var hasMarks = Object.keys(S.spans).length > 0;
+    if (col) col.toggleAttribute('data-has-versions', hasMarks);
     var html = '';
     passages().forEach(function (p) {
       var top = passageTop(p); if (top == null) return;
@@ -941,7 +1061,7 @@
         var kept = versionOf(p, p.kept), prov = kept ? provHtml(Object.assign({}, kept, { text: keptText(p) })) : '';
         html += '<div class="cw-vkept" style="top:' + Math.round(top) + 'px"><button type="button" class="cw-vletter" data-vt="kept" data-passage="' + esc(p.id) + '" aria-pressed="true" aria-label="' + esc(letter(p, p.kept)) + ' is the kept version" data-vtip="' + esc(letter(p, p.kept)) + ' is kept: the article reads this version">' + esc(letter(p, p.kept)) + svg('kept', 'cw-vck') + '</button>' + prov + '</div>';
       } else {
-        html += '<button type="button" class="cw-vmark" data-vt="open" data-passage="' + esc(p.id) + '" style="top:' + Math.round(top) + 'px" aria-expanded="false" aria-label="' + plural(n, 'version') + ' of this passage. Open" data-vtip="' + plural(n, 'version') + ' of this passage" data-vkey="Enter">' + svg('versions') + '<span class="cw-vn">' + n + '</span></button>';
+        html += '<button type="button" class="cw-vmark" data-vt="open" data-passage="' + esc(p.id) + '" style="top:' + Math.round(top) + 'px" aria-expanded="false" aria-label="' + plural(n, 'version') + ' of this passage. Open" data-vtip="' + plural(n, 'version') + ' of this passage" data-vkey="Enter"><span class="cw-vmark-ink">' + svg('versions') + '<span class="cw-vn">' + n + '</span></span></button>';
       }
     });
     if (S.open && S.slot && S.slot.isConnected) {
@@ -1297,6 +1417,18 @@
     e.preventDefault(); e.stopPropagation();
     var id = b.dataset.passage, stem = b.dataset.stem, t = b.dataset.vt;
     hideTip();
+    if (t === 'lost' || t === 'leaveLost') {
+      S.lostOpen = t === 'lost' && !S.lostOpen;
+      S.lostPick = null;
+      renderLost();
+      return focusLost('[data-vt="lost"]');
+    }
+    if (t === 'pickLost') {
+      S.lostPick = S.lostPick === id ? null : id;
+      renderLost();
+      return focusLost(S.lostPick && S.lostEl.querySelector('.cw-vlost-pick') ? '.cw-vlost-pick' : '[data-vt="pickLost"][data-passage="' + id + '"]');
+    }
+    if (t === 'archiveLost' || t === 'restoreLost') return archiveLost(id, t === 'archiveLost');
     if (t === 'open') return A.open(id);
     if (t === 'fold') return A.fold(id);
     if (t === 'add') return A.add(id);
@@ -1321,6 +1453,7 @@
   }
   function onKey(e) {
     var mod = e.metaKey || e.ctrlKey, t = e.target;
+    if (t.closest && t.closest('.cw-versions-lost')) return;
     if (t.matches && t.matches('.cw-vcompose textarea')) {
       if (e.key === 'Escape') { e.preventDefault(); A.cancelNote(); }
       else if (mod && e.key === 'Enter') { e.preventDefault(); postNote(); }
@@ -1391,7 +1524,7 @@
     if (tip.target) tip.target.removeAttribute('aria-describedby');
     tip.target = null;
   }
-  function tipTarget(e) { var t = e.target.closest && e.target.closest('[data-vtip]'); return t && t.closest('.cw-versions-tools, .cw-versions-slot, .cw-versions-layer') ? t : null; }
+  function tipTarget(e) { var t = e.target.closest && e.target.closest('[data-vtip]'); return t && t.closest('.cw-versions-tools, .cw-versions-slot, .cw-versions-layer, .cw-versions-lost') ? t : null; }
   function wireTips() {
     D.addEventListener('keydown', function (e) { if (e.key === 'Tab' || /^Arrow/.test(e.key)) tip.keys = true; if (e.key === 'Escape' && tip.el && tip.el.classList.contains('on')) hideTip(); }, true);
     D.addEventListener('pointerdown', function (e) {
@@ -1530,7 +1663,7 @@
     global.addEventListener('keydown', onDocumentKey, true);
     D.addEventListener('keydown', function (e) { if (e.target.closest && e.target.closest('.cw-versions-layer')) onLayerKey(e); });
     global.addEventListener('resize', schedulePaint);
-    global.addEventListener('online', function () { if (!S.data || S.fetched !== S.path) load(); else replayJournal(); });
+    global.addEventListener('online', function () { if (!S.data || S.fetched !== S.path || S.lost.length) load(); else replayJournal(); });
     if (D.fonts && D.fonts.ready) D.fonts.ready.then(schedulePaint);
     wireTips();
     wireSettings();

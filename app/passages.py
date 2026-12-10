@@ -1,6 +1,6 @@
 """The Markdown records and source coordinates of a passage. No repository I/O."""
 from bisect import bisect_left
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import datetime
 from difflib import SequenceMatcher
 from itertools import groupby
@@ -271,6 +271,93 @@ def resolve(source, anchor):
                         yield left + right, (start, end)
 
     return _best(edited())
+
+
+def recover(source, anchor, versions, body_start):
+    """Suggest a unique replacement within one prose block, without changing its anchor."""
+    quote, prefix, suffix = (anchor[key] for key in ANCHOR_KEYS)
+    body = source[body_start:]
+    block_break = r'\n[ \t]*\n(?:[ \t]*\n)*'
+    if not quote or quote in body or re.search(block_break, quote):
+        return None  # An exact tie or a missing multi-paragraph span stays lost.
+
+    def context_matches(start, end):
+        left = source[max(0, start - 128):start].rstrip(' \t')
+        right = source[end:end + 128].lstrip(' \t')
+        before, after = prefix.rstrip(' \t')[-16:], suffix.lstrip(' \t')[:16]
+        return (len(before) == 16 and len(re.findall(r'[^\W_]+', before)) >= 2 and left.endswith(before) or
+                len(after) == 16 and len(re.findall(r'[^\W_]+', after)) >= 2 and right.startswith(after))
+
+    texts = {text.strip() for text in versions if text.strip()}
+    exact, similar = set(), set()
+    def word_counts(text):
+        return Counter(re.findall(r'[^\W_]+', text.lower()))
+
+    signatures = [word_counts(text) for text in texts | {quote}]
+    fence = ''
+    for block in re.finditer(r'\S[\s\S]*?(?=' + block_break + r'|\Z)', body):
+        paragraph = block[0].rstrip()
+        in_code = bool(fence)
+        for marker in re.finditer(r'(?m)^ {0,3}(`{3,}|~{3,})([^\n]*)', paragraph):
+            in_code = True
+            if not fence:
+                fence = marker[1]
+            elif marker[1].startswith(fence) and not marker[2].strip():
+                fence = ''
+        if in_code or re.match(r'[#>`~]|(?:[-*+]|\d+[.)])[ \t]', paragraph):
+            continue
+        offset = body_start + block.start()
+        for text in texts:
+            if re.search(block_break, text):
+                continue
+            for hit in occurrences(paragraph, text):
+                end = hit + len(text)
+                if (hit and paragraph[hit - 1].isalnum() and text[0].isalnum() or
+                        end < len(paragraph) and paragraph[end].isalnum() and text[-1].isalnum()):
+                    continue
+                span = (offset + hit, offset + end)
+                if context_matches(*span):
+                    exact.add(span)
+        # A rewrite of a complete sentence can be found against a saved wording even if one
+        # neighbour changed too. Never widen a selected clause into the surrounding sentence.
+        spans = []
+        if (not prefix or re.search(block_break + r'[ \t]*\Z', prefix)) and (
+                not suffix or re.match(r'[ \t]*' + block_break, suffix)):
+            spans.append((offset, offset + len(paragraph)))
+        if re.search(r'[.!?]["’”\')\]]*\s*\Z', quote):
+            start = 0
+            ends = [m.end(1) for m in re.finditer(r'([.!?]["’”\')\]]*)(?=[ \t]+[A-Z])', paragraph)]
+            for end in ends + [len(paragraph)]:
+                sentence = paragraph[start:end]
+                spans.append((offset + end - len(sentence.lstrip()), offset + end))
+                start = end
+        for span in spans:
+            if not context_matches(*span):
+                continue
+            words = word_counts(source[slice(*span)])
+            for known in signatures:
+                shared = sum((known & words).values())
+                if shared >= 6 and 8 * shared >= 3 * (sum(known.values()) + sum(words.values())):
+                    similar.add(span)
+                    break
+    # A wider sentence containing the exact alternative points at the same place. Any other
+    # qualifying span is another candidate, even when its evidence is weaker.
+    candidates = exact | {span for span in similar if not any(span[0] <= a and b <= span[1] for a, b in exact)}
+    if len(candidates) != 1:
+        return None
+    span = next(iter(candidates))
+    return span if resolve(source, make_anchor(source, *span)) == span else None
+
+
+def recoveries(source, records, body_start, intersects):
+    pending = {}
+    for record in records.values():
+        if record['span'] is None:
+            span = recover(source, record['anchor'], [v['text'] for v in record['versions']], body_start)
+            if span and not any(other['span'] and intersects(span, other['span']) for other in records.values()):
+                pending[record['id']] = span
+    return {identifier: make_anchor(source, *span) for identifier, span in pending.items()
+            if not any(other != identifier and intersects(span, place) for other, place in pending.items())}
 
 
 def utf16_offset(source, index):

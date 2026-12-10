@@ -43,6 +43,86 @@ const articleHeader = (text: string) => /^---\n[\s\S]*?\n---\n/.exec(text)?.[0] 
 const jsonLine = (key: string, value: unknown) => key + ": " + JSON.stringify(value);
 const lineBreak = /\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/;
 const deletionNote = /^was on [A-Z]+, deleted$/;
+
+const intersects = (a: Span, b: Span) => a.start === b.start && a.end === b.end || a.start < b.end && b.start < a.end;
+const blockBreak = /\n[ \t]*\n(?:[ \t]*\n)*/;
+const wordRuns = /[\p{L}\p{N}]+/gu;
+const sentenceEnd = /[.!?]["’”')\]]*\s*$/;
+const codePoints = (s: string) => [...s].length;
+
+function recover(source: string, { anchor: { quote, prefix, suffix }, versions }: Passage, bodyStart: number): Span | null {
+  const body = source.slice(bodyStart);
+  if (!quote || body.includes(quote) || blockBreak.test(quote)) return null;
+
+  const before = [...prefix.replace(/[ \t]+$/, "")].slice(-16).join("");
+  const after = [...suffix.replace(/^[ \t]+/, "")].slice(0, 16).join("");
+  const usable = (s: string) => codePoints(s) === 16 && (s.match(wordRuns)?.length ?? 0) >= 2;
+  const contextMatches = ({ start, end }: Span) =>
+    usable(before) && [...source.slice(Math.max(0, start - 256), start)].slice(-128).join("").replace(/[ \t]+$/, "").endsWith(before) ||
+    usable(after) && [...source.slice(end, end + 256)].slice(0, 128).join("").replace(/^[ \t]+/, "").startsWith(after);
+  const texts = new Set(versions.map((v) => v.text.trim()).filter(Boolean));
+  const words = (s: string) => {
+    const tokens = s.toLowerCase().match(wordRuns) ?? [];
+    const counts = new Map<string, number>();
+    for (const token of tokens) counts.set(token, (counts.get(token) ?? 0) + 1);
+    return { counts, length: tokens.length };
+  };
+  const known = [...texts, quote].map(words);
+  const exact = new Map<string, Span>(), similar = new Map<string, Span>();
+  const add = (places: Map<string, Span>, span: Span) => places.set(`${span.start}:${span.end}`, span);
+  const isWord = (s: string) => /[\p{L}\p{N}]/u.test(s);
+  const blocks = new RegExp(String.raw`\S[\s\S]*?(?=${blockBreak.source}|(?![\s\S]))`, "g");
+  let fence = "";
+  for (const block of body.matchAll(blocks)) {
+    const paragraph = block[0].trimEnd(), offset = bodyStart + block.index!;
+    let inCode = !!fence;
+    for (const marker of paragraph.matchAll(/^ {0,3}(`{3,}|~{3,})([^\n]*)/gm)) {
+      inCode = true;
+      if (!fence) fence = marker[1]!;
+      else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
+    }
+    if (inCode || /^(?:[#>`~]|(?:[-*+]|\d+[.)])[ \t])/.test(paragraph)) continue;
+    for (const text of texts) {
+      if (blockBreak.test(text)) continue;
+      for (let hit = paragraph.indexOf(text); hit >= 0; hit = paragraph.indexOf(text, hit + 1)) {
+        const end = hit + text.length;
+        if (isWord([...paragraph.slice(Math.max(0, hit - 2), hit)].at(-1) ?? "") && isWord([...text][0]!) ||
+            isWord([...paragraph.slice(end, end + 2)][0] ?? "") && isWord([...text].at(-1)!)) continue;
+        const span = { start: offset + hit, end: offset + end };
+        if (contextMatches(span)) add(exact, span);
+      }
+    }
+    const spans: Span[] = [];
+    if ((!prefix || new RegExp(blockBreak.source + "[ \\t]*$").test(prefix)) &&
+        (!suffix || new RegExp("^[ \\t]*" + blockBreak.source).test(suffix))) {
+      spans.push({ start: offset, end: offset + paragraph.length });
+    }
+    if (sentenceEnd.test(quote)) {
+      let start = 0;
+      const ends = [...paragraph.matchAll(/[.!?]["’”')\]]*(?=[ \t]+[A-Z])/g)].map((m) => m.index! + m[0].length);
+      for (const end of [...ends, paragraph.length]) {
+        spans.push({ start: offset + end - paragraph.slice(start, end).trimStart().length, end: offset + end });
+        start = end;
+      }
+    }
+    for (const span of spans) {
+      if (!contextMatches(span)) continue;
+      const candidate = words(source.slice(span.start, span.end));
+      if (known.some((wording) => {
+        let shared = 0;
+        for (const [word, count] of wording.counts) shared += Math.min(count, candidate.counts.get(word) ?? 0);
+        return shared >= 6 && 8 * shared >= 3 * (wording.length + candidate.length);
+      })) add(similar, span);
+    }
+  }
+  const matches = [...exact.values()];
+  const candidates = matches.concat([...similar.values()].filter((span) =>
+    !matches.some((match) => span.start <= match.start && match.end <= span.end)));
+  if (candidates.length !== 1) return null;
+  const { start, end } = candidates[0]!;
+  const confirmed = resolveAnchor(source, makeAnchor(source, { start, end }));
+  return confirmed?.start === start && confirmed.end === end ? confirmed : null;
+}
 const whitespace = /[\p{White_Space}\x1c-\x1f]+/u;
 
 let lastStamp = 0;
@@ -502,14 +582,33 @@ class ArticlePassages {
   }
 
   async payload(): Promise<Fields> {
+    const recoveries = this.recoveries();
     const passages = [...this.records.values()].sort((a, b) => Number(a.id) - Number(b.id)).map((record) => ({
       ...record, versions: record.versions.map((version) => ({ ...this.liveVersion(record, version), kind: kind(version.by) })),
+      ...(recoveries.has(record.id) ? { recovered: recoveries.get(record.id) } : {}),
     }));
     const { documents } = await this.review();
     const { any, committed } = await this.events();
     const threads = documents.map(({ thread }) => thread).filter((thread) => thread.passage);
     return { path: this.path, articleSha: await articleRevision(this.source), passages,
       threads: any ? threads.map((thread) => projectThread(thread, committed)) : threads };
+  }
+
+  private recoveries(): Map<string, Anchor> {
+    const records = [...this.records.values()];
+    const pending = new Map<string, Span>();
+    for (const record of records) {
+      if (record.span) continue;
+      const span = recover(this.source, record, this.bodyStart);
+      if (span && !records.some((other) => other.span && intersects(span, other.span))) pending.set(record.id, span);
+    }
+    const result = new Map<string, Anchor>();
+    for (const [id, span] of pending) {
+      if (![...pending].some(([other, place]) => other !== id && intersects(span, place))) {
+        result.set(id, makeAnchor(this.source, span));
+      }
+    }
+    return result;
   }
 
   private liveVersion(record: Passage, version: Version): Version {
@@ -884,6 +983,19 @@ class ArticlePassages {
       throw new Error("Anchor context is limited to 64 characters on each side.");
     }
     if (anchorKeys.every((key) => anchor[key] === record.anchor[key])) return;
+    if ("previousAnchor" in body) {
+      const previous = body.previousAnchor as Partial<Anchor> | null;
+      if (!previous || Object.keys(previous).length !== anchorKeys.length ||
+          anchorKeys.some((key) => previous[key] !== record.anchor[key])) {
+        moved("This passage already moved. Open its versions again.");
+      }
+    }
+    if (body.recover === true) {
+      const candidate = this.recoveries().get(record.id);
+      if (!candidate || anchorKeys.some((key) => candidate[key] !== anchor[key])) {
+        moved("This passage no longer has one clear match.");
+      }
+    }
     const span = resolveAnchor(this.source, anchor);
     if (!span || span.start < this.bodyStart) moved("The proposed passage anchor is not at a unique place.");
     const actual = makeAnchor(this.source, span);
@@ -928,6 +1040,18 @@ class ArticlePassages {
             break;
           }
           default: {
+            if (action === "archive" && "stems" in body) {
+              if (!Array.isArray(body.stems) || !body.stems.length || typeof body.archived !== "boolean") {
+                throw new Error("Choose versions to archive or restore.");
+              }
+              if (body.archived && record.span) moved("This passage has a place again. Open its versions to archive them.");
+              for (const stem of body.stems) {
+                const version = this.variant(record, stem);
+                if (stem === record.kept) throw new Refusal(409, "The kept words are in the article; choose another version.");
+                if (version.archived !== body.archived) this.writeVersion(record, { ...version, archived: body.archived });
+              }
+              break;
+            }
             const version = this.variant(record, body.stem);
             if (version.stem === record.kept) throw new Refusal(409, "The kept words are in the article; choose another version.");
             if (action === "edit") {

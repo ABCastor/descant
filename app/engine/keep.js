@@ -58,8 +58,10 @@
 
   function independentCopy(entry, label) {
     var page = copyPage(label);
-    return { key: page + '|' + entry.path, path: entry.path, text: entry.text, base: entry.base || '',
+    var copy = { key: page + '|' + entry.path, path: entry.path, text: entry.text, base: entry.base || '',
       who: (entry.who || []).slice(), at: typeof entry.at === 'number' ? entry.at : 0, page: page };
+    if (entry.baseline) copy.baseline = true;
+    return copy;
   }
 
   function noop() {}
@@ -393,7 +395,7 @@
     if (ok) {
       var previous = receipts[entry.path];
       // Byte storage is new at ACK commit; that is not new typing/selection.
-      var activity = entry.key === 'saved|' + entry.path ? 0 : entry.at || 0;
+      var activity = entry.baseline || entry.key === 'saved|' + entry.path ? 0 : entry.at || 0;
       if (previous && previous.text === entry.text) activity = Math.max(activity, previous.activity || 0);
       receipts[entry.path] = { text: entry.text, at: acknowledgement(entry) ? Date.now() : entry.at, activity: activity };
     } else delete receipts[entry.path];
@@ -409,7 +411,7 @@
   }
 
   // Called within the journal queue so a multi-copy handoff cannot interleave writes.
-  function write(entry) {
+  function write(entry, quiet) {
     wrote = true;
     var guard = handoffs[entry.path], mutable = entry.key === keyOf(entry.path);
     var prepared = guard && mutable ? everything(true).then(function (entries) { return protectCurrent(entry.path, entries); }, function () { return false; }) : Promise.resolve(true);
@@ -424,8 +426,7 @@
       }, function () { return putFallback(entry); });
     }).then(function (ok) {
       if (inAir === entry) inAir = null;
-      healthy = ok;
-      tell(entry, ok);
+      if (!quiet) { healthy = ok; tell(entry, ok); }
       if (ok && mutable && handoffs[entry.path] && !handoffs[entry.path].active) delete handoffs[entry.path];
       return ok;
     });
@@ -444,7 +445,9 @@
     var got = null;
     try { got = q.read(); } catch (e) { got = null; }
     if (!got || typeof got.text !== 'string') return null;
-    return { key: keyOf(q.path), path: q.path, text: got.text, base: got.base || '', who: got.who || [], at: Date.now(), page: PAGE };
+    var entry = { key: keyOf(q.path), path: q.path, text: got.text, base: got.base || '', who: got.who || [], at: Date.now(), page: PAGE };
+    if (got.baseline) entry.baseline = true;
+    return entry;
   }
 
   /* A change happened to `path`; read() returns {text, base, who} (or null) when
@@ -542,6 +545,7 @@
       live: !!owner && owner !== PAGE && !!open[owner]
     };
     if (entry.confirmed) result.confirmed = true;
+    if (entry.baseline) result.baseline = true;
     return result;
   }
 
@@ -588,7 +592,7 @@
   function unsent() {
     return queue(function () {
       return everything(true).then(function (entries) {
-        return entries.filter(function (e) { return !e.confirmed && !dismissed(e, entries); })
+        return entries.filter(function (e) { return !e.confirmed && !e.baseline && !dismissed(e, entries); })
           .map(function (e) { return { path: e.path, text: e.text }; });
       });
     });
@@ -600,7 +604,7 @@
   async function protect(entry, entries, label) {
     var signature = snapshotSignature(entry);
     var guard = handoffs[entry.path];
-    var existing = entries.find(function (e) { return !e.confirmed && independent(e) && snapshotSignature(e) === signature; }) || guard && guard.copies[signature];
+    var existing = entries.find(function (e) { return !e.confirmed && independent(e) && (!entry.baseline || e.baseline) && snapshotSignature(e) === signature; }) || guard && guard.copies[signature];
     if (existing) { if (guard) guard.copies[signature] = existing; tell(existing, true); return true; }
     var copy = independentCopy(entry, label);
     if (!await write(copy)) {
@@ -656,6 +660,16 @@
 
   /* The writer chose Discard. */
   function discard(entry) {
+    return archive(entry, false);
+  }
+
+  /* The opened article or its saved base already has these words. Keep the
+     exact bytes explicitly reopenable without reporting a typing receipt. */
+  function archiveBaseline(entry) {
+    return archive(entry, true);
+  }
+
+  function archive(entry, baseline) {
     if (!entry || !entry.key) return Promise.resolve(false);
     return queue(async function () {
       var entries = await everything(true);
@@ -665,7 +679,8 @@
         var page = copyPage('discarded');
         receipt = { key: prefix + page, path: entry.path, text: entry.text,
           base: entry.base || '', who: (entry.who || []).slice(), at: typeof entry.at === 'number' ? entry.at : 0, page: page, confirmed: true };
-        if (!await write(receipt)) return false;
+        if (baseline) receipt.baseline = true;
+        if (!await write(receipt, baseline)) return false;
       }
       await remove(entry);
       return true;
@@ -678,7 +693,8 @@
     var copies = entries.map(function (entry) {
       if (!entry || typeof entry.text !== 'string' || typeof entry.base !== 'string' || !Array.isArray(entry.who) ||
           !/^articles\/[A-Za-z0-9._-]+\/(?:article\.md|drafts\/[A-Za-z0-9._/-]+\.md)$/.test(entry.path) || /(?:^|\/)\.\.(?:\/|$)/.test(entry.path)) throw Error('Invalid recovery writing.');
-      return { path: entry.path, text: entry.text, base: entry.base, who: entry.who.slice(), at: typeof entry.at === 'number' ? entry.at : 0 };
+      return { path: entry.path, text: entry.text, base: entry.base, who: entry.who.slice(),
+        at: typeof entry.at === 'number' ? entry.at : 0, baseline: entry.baseline === true };
     });
     var flight = queue(async function () {
       var existing = await everything();
@@ -724,6 +740,7 @@
     adopt: adopt,
     preserveCurrent: preserveCurrent,
     discard: discard,
+    archiveBaseline: archiveBaseline,
     importCopies: importCopies,
     receipt: function (path, text, options) { var r = receipts[path]; return r && r.text === text ? options && options.activity ? r.activity || 0 : r.at : 0; },
     healthy: function () { return healthy; }

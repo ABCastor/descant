@@ -65,7 +65,7 @@ const S = {
   id: '', title: '', opened: '', server: null, base: '', savedText: '', commentsSaved: '',
   booted: false, saving: false, failures: 0, retry: 0, saveTimer: 0, tellTimer: 0, journalTimer: 0,
   conflict: null, hold: false, decisions: [], told: '', state: 'saved', mode: 'inline', journalOk: !!device,
-  door: '', page: '', sending: null,
+  door: '', page: '', sending: null, pulling: false,
 };
 const app = new App({ name: 'descant', version: '0.1.0' }, { availableDisplayModes: ['inline', 'fullscreen'] }, { autoResize: false });
 const caps = () => app.getHostCapabilities() || {};
@@ -265,7 +265,10 @@ function boot(draft, opening) {
   setInterval(pull, PULL_EVERY);
   window.addEventListener('focus', () => { retryNow(); pull(); });
   window.addEventListener('online', retryNow);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { writeJournal(); save(); } else retryNow(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') { writeJournal(); save(); }
+    else { retryNow(); pull(); }
+  });
   window.addEventListener('pagehide', () => { writeJournal(); leave(); });
   if (opening.dirty) { writeJournal(); later(300); }
   setState(opening.conflict ? 'conflict' : opening.dirty ? 'saving' : 'saved');
@@ -664,15 +667,21 @@ function takeDraft(draft) {
 /* Another copy of this draft (a newer card in the chat, the assistant's suggestions) may have saved: take its
    text when nothing typed here is waiting, and its suggestions always. */
 async function pull() {
-  if (!S.booted || S.saving || S.hold || S.conflict || !canSave() || document.visibilityState === 'hidden') return;
+  const canRefresh = () => !S.saving && !S.hold && !S.conflict &&
+    document.visibilityState !== 'hidden' && !Castor.editor?.isComposing?.();
+  if (!S.booted || S.pulling || !canSave() || !canRefresh()) return;
+  S.pulling = true;
   try {
     const base = S.base;
     const r = await call('read_draft', { draft_id: S.id });
     const d = r.draft;
-    if (!d || S.hold || S.conflict || S.saving || base !== S.base) return;
+    if (!d || !canRefresh() || base !== S.base) return;
     takeDraft(d);
     if (d.passageVersions) await Castor.versions.load();
   } catch { /* the next pull or save says so */ }
+  finally {
+    S.pulling = false;
+  }
 }
 
 /* ---- telling the model ---------------------------------------------------------------------------------------- */

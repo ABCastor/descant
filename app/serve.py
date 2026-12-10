@@ -489,6 +489,9 @@ def publish_held(path, data):
 
 def save_evidence(path, sha):
     """Prove the requested article commit and its presence on the upstream branch."""
+    # The writer listener answers save-status directly. Its idle poll also
+    # needs to start the throttled pull that the private API starts on entry.
+    sync_pull()
     history = None
     if SHA_RE.fullmatch(sha or ""):
         commit = _git_raw("show", "-s", "--format=%H%n%cI", sha)
@@ -519,7 +522,18 @@ def save_evidence(path, sha):
                 if SYNC["push_error"]:
                     shared["failed"] = True
                     shared["reason"] = "The shared server could not take the backup. Retrying automatically."
-    return {"path": path, "history": history, "shared": shared}
+    evidence = {"path": path, "history": history, "shared": shared}
+    # The receipt above proves the requested save. These hints let an open page
+    # notice newer source and passage files without fetching the full history.
+    if history:
+        changed = _git_raw("diff", "--quiet", history["sha"], "HEAD", "--", path)
+        if changed.returncode in (0, 1):
+            evidence["articleChanged"] = changed.returncode == 1
+    if article_path(path):
+        folder = Path(path).parent.as_posix()
+        version_tree = _git_raw("rev-parse", "--verify", "HEAD:" + folder + "/versions")
+        evidence["versionsRevision"] = version_tree.stdout.strip() if version_tree.returncode == 0 else ""
+    return evidence
 
 
 def git_blob_at(sha, path):
@@ -2517,6 +2531,7 @@ class PassageStore:
         if log.returncode:
             raise ValueError('Git could not read the article revision.')
         records = []
+        recoveries = self.recoveries()
         for record in sorted(self.records.values(), key=lambda item: int(item['id'])):
             span = record['span']
             versions = []
@@ -2525,9 +2540,14 @@ class PassageStore:
                 versions.append(dict(live, kind=passages.kind(live['by'])))
             records.append(dict(record, versions=versions, span=None if span is None else dict(zip(
                 ('start', 'end'), [passages.utf16_offset(self.source, pos) for pos in span]))))
+            if record['id'] in recoveries:
+                records[-1]['recovered'] = recoveries[record['id']]
         threads = [thread for thread in comment_projected_threads(self.path) if thread.get('passage')]
         return with_comment_credit(self.path, {'path': self.path, 'articleSha': log.stdout.strip(),
                                                'passages': records, 'threads': threads})
+
+    def recoveries(self):
+        return passages.recoveries(self.source, self.records, self.body_start, passage_intersects)
 
     @staticmethod
     def with_words(version, text, writer):
@@ -2872,6 +2892,10 @@ class PassageStore:
             raise ValueError('Anchor context is limited to 64 characters on each side.')
         if anchor == record['anchor']:
             return
+        if 'previousAnchor' in body and body['previousAnchor'] != record['anchor']:
+            raise PassageRefused(409, 'This passage already moved. Open its versions again.', conflict=True)
+        if body.get('recover') is True and anchor != self.recoveries().get(record['id']):
+            raise PassageRefused(409, 'This passage no longer has one clear match.', conflict=True)
         span = passages.resolve(self.source, anchor)
         if span is None or span[0] < self.body_start:
             raise PassageRefused(409, 'The proposed passage anchor is not at a unique place.', conflict=True)
@@ -2900,6 +2924,18 @@ class PassageStore:
                 fields['stem'] = self.add(record, body, who)
             elif action in ('keep', 'fork-kept'):
                 fields['stem'] = self.switch(record, body, who, fork=action == 'fork-kept')
+            elif action == 'archive' and 'stems' in body:
+                stems, archived = body['stems'], body.get('archived')
+                if not isinstance(stems, list) or not stems or type(archived) is not bool:
+                    raise ValueError('Choose versions to archive or restore.')
+                if archived and record['span'] is not None:
+                    raise PassageRefused(409, 'This passage has a place again. Open its versions to archive them.', conflict=True)
+                for stem in stems:
+                    version = self.variant(record, stem)
+                    if stem == record['kept']:
+                        raise PassageRefused(409, 'The kept words are in the article; choose another version.')
+                    if version['archived'] != archived:
+                        self.write_version(record, dict(version, archived=archived))
             elif action in ('edit', 'hide', 'archive', 'delete'):
                 version = self.variant(record, body.get('stem'))
                 if version['stem'] == record['kept']:
