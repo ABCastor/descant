@@ -1,6 +1,6 @@
 # Descant inside a chat
 
-An MCP server whose view is the Descant editor. An assistant calls `open_draft`, and the editor appears in the chat. The writer changes words, bolds and comments there, as in the app. The assistant calls `read_draft` and gets the writer's exact Markdown and comments back. It calls `suggest_edits`, and the writer accepts or rejects each suggestion in the editor. It works in any chat that shows MCP Apps (extension `io.modelcontextprotocol/ui`). A chat that shows no view still gets the text in every answer.
+An MCP server whose view is the Descant editor. An assistant calls `open_draft`, and the editor appears in the chat. The writer changes words, formats and comments there. A count beside a passage opens its lettered versions. The writer can compare them, keep one in the article, or select words to start another version. Agent proposals appear in the same stack. The editor works in chats that show MCP Apps (extension `io.modelcontextprotocol/ui`). Every model tool also answers in text.
 
 This is not the founder's agent tool in `../agent/`. That one talks in an article's comments, for people who run Descant's own server.
 
@@ -59,16 +59,19 @@ A chat that starts the server itself, such as Claude Code, T3 Code or Claude Des
 | Tool | Who calls it | What it does |
 | --- | --- | --- |
 | `open_draft` | model | Makes a draft from a title and Markdown and shows the editor. With `draft_id` alone, it shows an existing draft. |
-| `read_draft` | model | Returns the exact current Markdown, the comments, and the state of each suggestion. |
-| `suggest_edits` | model | Proposes edits (exact words, replacement, reason). The text does not change until the writer accepts. |
+| `read_draft` | model | Returns the exact current Markdown, comments, suggestion decisions and whether passages have versions. |
+| `suggest_edits` | model | Proposes replacements for exact words. On a writer's home, each appears as an agent version beside the passage. |
+| `list_versions` | model | Lists passages and their lettered wordings, with authors, the kept version, visibility and comment counts. |
+| `propose_version` | model | Adds an agent wording for an exact quote or existing passage ID and returns its letter. |
 | `list_drafts` | model | Lists the drafts in the space. |
 | `share_draft` | model | Makes (or with `stop`, removes) a read-only link to a piece on the writer's own server, and gives the piece's address in their git home when that is a forge. On a server only this computer reaches it makes no link. |
 | `save_draft` | the view | Saves the writer's Markdown if the draft is still at `base_revision`; otherwise answers with a conflict and the newer text. |
 | `save_comments` | the view | Keeps the writer's comment threads as review files. |
-| `decide_suggestion` | the view | Accepts or rejects one suggestion. |
-| `keep_version` | the view | Keeps the writer's text beside the draft without changing it. |
+| `decide_suggestion` | the view or model | Records the writer's explicit decision to accept or reject a suggestion. |
+| `passage_versions` | the view | Reads and records the writer's version actions when the editor has no door. |
+| `keep_version` | the view | Keeps a whole draft beside the article. |
 
-The view's tools carry `_meta.ui.visibility: ["app"]`. Every tool has a title and explicit read-only, destructive and open-world annotations. The texts the model reads (the server's instructions and each description) state what a tool does, what it stores and when it applies, as both directories ask (Anthropic's Software Directory Policy 2A-2E and 5E; OpenAI's plugin guidelines 3.3, 6.1 and 6.3); none asks the model to prefer Descant, and `test/server.test.ts` checks it. No save is marked destructive, because the text it replaces stays in the space's history; OpenAI's 6.3 says undo alone does not make a write non-destructive, so this is open until a real host shows how it treats a destructive tool the view calls. The view resource (`ui://descant/editor`) declares one network origin, its server's door (below), and only when the server has one.
+Tools exclusive to the editor carry `_meta.ui.visibility: ["app"]`. Each tool has a title and explicit read-only, destructive and open-world annotations. `passage_versions` is marked destructive because it also handles deleting a version. The view resource (`ui://descant/editor`) declares only its own server's door as a network origin, when it has one.
 
 ## Where the words go
 
@@ -89,8 +92,9 @@ AGENTS.md                   how an agent may work in this folder
 .gitignore
 articles/NN-slug/article.md front matter (title, slug, order, status, phase, owner, language, published) + the Markdown
 articles/NN-slug/drafts/<writer>/   versions kept beside the article
+articles/NN-slug/versions/         passage versions, kept wording and choices
 articles/NN-slug/review/NNN-slug.md one comment thread each, in serve.py's format
-articles/NN-slug/review/suggestions.json  the assistant's suggested edits and their state
+articles/NN-slug/review/suggestions.json  suggestions for private links and earlier drafts
 ```
 
 Each save is one commit signed by the writer. The commit carries `Principal:`, `Actor:` (`human`, or the assistant's name) and `Basis:` trailers. The server owns the front matter; the view and the assistant change only the Markdown under it.
@@ -112,7 +116,7 @@ op run --env-file=descant.env -- node src/stdio.ts
 
 In a chat that launches the server, use the same command with absolute paths for the env file and script. Plain HTTP is available on `127.0.0.1` or `localhost` for tests. The loopback keeper uses the same injected key. Set `DESCANT_KEEPER_PORT` when you already run a keeper for another home.
 
-Manage sharing and publication from the Descant app. The chat key grants access to the writer API's piece operations. Passage proposals carry the chat client's name. Send proposals without the optional note for this home, since the passage API has no field for it.
+Manage sharing and publication from the Descant app. The chat key grants access to the writer API's piece operations. Passage proposals carry the chat client's name. The optional suggestion note is available for private-link drafts.
 
 ## Homes, and leaving
 
@@ -137,6 +141,7 @@ Descant hosts nothing, so nobody's drafts sit on a Descant server. A person who 
 
 - **The link is the key.** The draft's id is 32 base64url characters (192 random bits). It is the only key: whoever has it can open and change the draft. The server stores only a hash of it as the folder's name.
 - **Never listed or public.** `list_drafts` lists nothing. The link's page and zip are sent with `noindex`, `no-referrer` and `no-store`. A wrong, unknown or expired key gets the same "no draft has that link".
+- **Passage versions are unavailable.** A proposal on a private link appears as a suggestion the writer can accept or reject.
 - **Expiry.** A draft lives 30 days (`DESCANT_LINK_DAYS`) from the last time it was opened or changed, then it is deleted with its folder.
 - **Limits.** 20 MB per draft folder, history included; 10,000 drafts held at once; 120 new drafts per hour from one address; 240 saves a minute through one door; 600 requests a minute from one address. Cloud chats share addresses, so the per-address numbers are coarse; the size and count limits are the real bounds.
 - **Keep it.** The editor's "Keep it" opens the link's page (`/d/<key>`). On a card wider than 600 px it is the bar's ink button where the app has Publish; on a narrower card (laid out as Descant's phone) it is a row of Menu. The page wears the sign-in pages' look (`../reviewers/public/descant.css` and its two fonts, served here at `/descant.css` and `/fonts/`). Its first screen says what the draft is and how long it stays, and offers "Download the folder" (a zip of the whole folder, history included) and "Send it to a git home", with one line saying what a git home is. Only once the writer picks the second does it ask for the empty project's address and an access key, used for that one push and kept nowhere. Only https homes on the internet are taken, because a server that pushes for anyone must not be pointed at its own network.
@@ -148,6 +153,7 @@ The view keeps the same rules as the app:
 
 - **Saving.** Typing saves after a pause (0.7 s), and the save state says "Saved": first on the bar's right, or after the mark in a narrow card's top row (where the app keeps its own).
 - **The door.** When the server answers over HTTP, each draft carries a door: `<server>/v1/d/<key>`, a URL whose key opens that draft alone. The view resource declares the server's origin in `_meta.ui.csp.connectDomains`, so the chat lets the view reach it. The view saves through the door first, and through the chat's tool calls only when there is no door or it does not answer. Any origin may knock, because a chat's frame has its own origin or none; no cookie is read, and the key is the only right.
+- **Passage versions.** The same key opens `/v1/d/<key>/versions` for the passage stack and its writer actions. A card without a door uses the app-only `passage_versions` tool. If the reply to a version write is lost, the editor avoids sending it twice through different routes.
 - **The keeper.** A chat that starts Descant over stdio (T3 Code, Claude Code, Claude Desktop) stops that process when it releases its session. So the stdio server starts a keeper: the same HTTP server, on `127.0.0.1:8797`, for the same space. It is started through a launcher that exits at once, so its parent is the system: Claude Code ends a server by killing its whole process tree, and in T3 a keeper that was a plain child died with the session. Errors go to `.descant/app/keeper.log`. The door is the keeper's. Saves reach the writer's folder whether or not the chat's session is running. Both processes write the space in turn.
 - **Mounting.** Every mount reads the latest revision from the server, through the door first. A chat that rebuilds the card from its original tool result shows the newest words.
 - **Leaving.** When the page goes (the chat rebuilds or closes the card), what is not saved yet goes with it: a `keepalive` request through the door. If the draft changed meanwhile, those words go beside the article as a version, never over it.
@@ -177,6 +183,8 @@ node test/session.browser.mjs --engine chromium --out /tmp/session            # 
 node test/session.browser.mjs --engine webkit --links --out /tmp/session      # the same, with no account (private links)
 node test/bar.browser.mjs --engine chromium --out /tmp/bar                    # save state, Suggestions, Keep it at 320-728 px, light and dark; the link's page
 node test/remount.browser.mjs --engine webkit --out /tmp/remount              # the editor keeps the writer's settings when it shows a newer text
+node test/versions.browser.mjs --browser chromium                            # passage marks, Compare, Keep and New version, at 390 and 760 px
+node test/versions.browser.mjs --browser webkit
 node test/cloud.wrangler.ts --out /tmp/cloud      # the one-button server under wrangler dev, against a stand-in GitHub (--install: npm install the template first)
 ```
 
@@ -189,7 +197,7 @@ Each browser test starts its own server. It drives the real view in `standin/sta
 - **Why this platform.** Chats on the web and on the phone connect only to servers on the internet (Claude connects from Anthropic's cloud, on every Claude app; ChatGPT on the web the same). Of the free hosts checked on 10 Dec 2026, Cloudflare's Workers Free plan needs no card, never sleeps, and has a one-button deploy that copies the code into the writer's GitHub and asks for the settings on one page. Render's free web services sleep after 15 minutes (a minute to wake) and lose their disk; Fly.io's free plan needs a card for more than $1; Vercel's and Deno Deploy's free functions keep no disk for a writer's folder; GitHub Codespaces stop after 30 idle minutes and Pages serve only static files. The full comparison is in the round's report.
 - **What the writer does** (the template's README, `cloud/README.template.md`, says it in their words): make an empty GitHub repository and a fine-grained token with "Contents: read and write" on it alone; choose a key; press the button; sign in to Cloudflare (no card) and connect GitHub; fill five fields (`DESCANT_GITHUB_REPO`, `DESCANT_GITHUB_TOKEN`, `DESCANT_KEY`, name, email); Deploy. Then add the connector in the chat: Claude, address `…/mcp` with sign-in "API key" (Bearer); ChatGPT, address `…/mcp/<key>`.
 - **How it works.** `cloud/worker.ts` answers `/`, `/v1/health` and the static files itself; every other request goes to one Durable Object, so changes take turns as on one computer. The desk reads the repository through GitHub's API: one request a turn to see whether the branch moved, and a snapshot (tarball) when it did. A save is one tree, one commit and a branch move that is never forced: when the writer edited on GitHub meanwhile, the save is refused and the next turn has the newer text (the view then offers its usual choice). An empty repository becomes a writing space on the first draft. The door's secret comes from `DESCANT_KEY`, so doors outlive the desk.
-- **Making the button's repository.** The button deploys a whole repository (or a fully self-contained folder of one). `node cloud/make-template.ts <folder> --repo-url <its public URL>` writes that folder: the Worker, the eight source files it needs, the built editor (`build/view.html`, so run `python3 ../build.py --inchat` first), the pages' stylesheet and two fonts, `wrangler.jsonc`, `.dev.vars.example` (the secrets the button asks for) and its README with the button. Publishing it as a public repository is a release step, not done here.
+- **Making the button's repository.** The button deploys a whole repository (or a fully self-contained folder of one). `node cloud/make-template.ts <folder> --repo-url <its public URL>` writes that folder: the Worker and its source files, the built editor (`build/view.html`, so run `python3 ../build.py --inchat` first), the pages' stylesheet and two fonts, `wrangler.jsonc`, `.dev.vars.example` (the secrets the button asks for) and its README with the button. Publishing it as a public repository is a release step, not done here.
 - **Limits of the free plan** (Cloudflare's docs, 10 Dec 2026): 100,000 requests a day, 10 ms of CPU per request, 50 outbound requests per request, 64 MiB of code. Measured here in Node: a warm request takes under 1 ms of CPU, reading the editor resource about 5 ms, the first request of a fresh process about 19 ms. A request over the limit fails (error 1102); the view keeps the words and saves them when it tries again. Not measured on Cloudflare itself.
 - **Checked** with Cloudflare's own dev tool: `node test/cloud.wrangler.ts` makes the template, runs it under `wrangler dev` (the workerd runtime) against a stand-in for GitHub's API (`test/fake-github.ts`) and walks it end to end, including a desk that starts again from nothing. Nothing is deployed and no account is used.
 

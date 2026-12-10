@@ -5,6 +5,7 @@ import type { Desk } from "./desk.ts";
 import { wordCount } from "./drafts.ts";
 import type { Draft, DraftSummary, Edit, SaveResult, Suggestion, Thread } from "./drafts.ts";
 import type { Actor } from "./space.ts";
+import { bodyPassages, newVersion, passageSuggestions, records, versionOffsets, type PassageData, type Proposal, type VersionReply } from "./passage-data.ts";
 
 const ID = /^[0-9]{2,4}-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PIECE_PATH = /^articles\/([^/]+)\/article\.md$/;
@@ -48,26 +49,7 @@ interface PieceWrite extends Reply {
   sha?: string;
   markdown?: string;
 }
-interface Passage {
-  id: string;
-  kept: string;
-  span: { start: number; end: number } | null;
-  anchor: { quote: string; prefix: string; suffix: string };
-  choices: { kind: string; a: string }[];
-  versions: {
-    stem: string;
-    text: string;
-    by: string;
-    kind: "human" | "agent";
-    created: string;
-    hidden: boolean;
-    archived: boolean;
-  }[];
-}
-interface Passages extends Reply {
-  articleSha: string;
-  passages: Passage[];
-}
+type Passages = Reply & PassageData;
 interface Snapshot {
   draft: Draft;
   piece: Piece;
@@ -171,24 +153,8 @@ export class HubDesk implements Desk {
 
   #project(id: string, piece: Piece, passages: Passages, comments: Thread[], revision?: string): Draft {
     const { front, body } = split(piece.markdown);
-    const suggestions: Suggestion[] = [];
-    for (const p of passages.passages) {
-      const start = p.span && p.span.start - front.length;
-      const end = p.span && p.span.end - front.length;
-      const serverAnchored = start !== null && end !== null && start >= 0 && end <= body.length;
-      const anchor = serverAnchored
-        ? { quote: body.slice(start, end), prefix: body.slice(Math.max(0, start - 32), start), suffix: body.slice(end, end + 32) }
-        : p.anchor;
-      for (const v of p.versions) {
-        if (v.kind !== "agent") continue;
-        const status = p.kept === v.stem ? "accepted" : v.archived || v.hidden ? "rejected"
-          : p.choices.some((c) => c.kind === "kept" && c.a === v.stem) ? "accepted" : "pending";
-        suggestions.push({ id: p.id + ":" + v.stem, ...anchor, replace: v.text, note: "",
-          by: v.by.split(", for ")[0]!, created: v.created, status, serverAnchored });
-      }
-    }
     return { id, title: piece.title || id, markdown: body, revision: revision ?? piece.versions.at(-1)?.sha ?? "",
-      comments, suggestions };
+      comments, suggestions: passageSuggestions(bodyPassages(passages, front, body), body), passageCount: passages.passages.length };
   }
 
   async #snapshot(id: string, who: string): Promise<Snapshot | null> {
@@ -310,12 +276,44 @@ export class HubDesk implements Desk {
     }
   }
 
+  async versions(id: string, body: Record<string, unknown> | null, _by: Actor): Promise<VersionReply> {
+    const who = await this.#identify();
+    const path = pathOf(id);
+    const piece = await this.#piece(path);
+    if (!piece) return { status: 404, body: { error: "No draft has that id." } };
+    const { front, body: markdown } = split(piece.markdown);
+    if (!body) {
+      const { status, data } = await this.#request<Passages>(at("versions", path));
+      if (status >= 400) return { status, body: { ...data, error: data.error || refused(status, data.reason ?? "").message } };
+      return { status, body: bodyPassages(records(data), front, markdown) };
+    }
+    const action = { ...versionOffsets(body, front.length), path, who };
+    const { status, data } = await this.#request<Reply & Record<string, unknown> & { versions?: Passages }>("versions", action);
+    if (status >= 400) return { status, body: { ...data, error: data.error || refused(status, data.reason ?? "").message } };
+    const next = body.action === "keep" && typeof body.start === "number" && typeof body.end === "number"
+      ? markdown.slice(0, body.start) + (data.versions?.passages.find((p) => p.id === body.passage)?.versions.find((v) => v.stem === body.stem)?.text ?? "") + markdown.slice(body.end)
+      : markdown;
+    return { status, body: data.versions ? { ...data, versions: bodyPassages(data.versions, front, next) } : data };
+  }
+
+  async proposeVersion(id: string, input: Proposal, by: Actor): Promise<VersionReply> {
+    const who = await this.#identify();
+    return this.#propose(pathOf(id), who, input, by);
+  }
+
+  async #propose(path: string, who: string, input: Proposal, by: Actor): Promise<VersionReply> {
+    const rawActor = (by.name ?? "").replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "").slice(0, 80);
+    const actor = !rawActor || ["human", "you", "both", who].includes(rawActor.toLowerCase()) ? "chat-assistant" : rawActor;
+    const { status, data } = await this.#request<Reply & Record<string, unknown>>("agent/version", {
+      ...input, path, who, principal: who, actor, basis: "instruction", request_id: randomUUID(),
+    });
+    return { status, body: status >= 400 ? { ...data, error: data.error || refused(status, data.reason ?? "").message } : data };
+  }
+
   async suggest(id: string, input: { edits: Edit[] }, by: Actor): Promise<{ draft: Draft; added: Suggestion[]; refused: { find: string; reason: string }[] }> {
     const who = await this.#identify();
     const path = pathOf(id);
     const current = await this.#must(id, who);
-    const rawActor = (by.name ?? "").replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "").slice(0, 80);
-    const actor = !rawActor || ["human", "you", "both", who].includes(rawActor.toLowerCase()) ? "chat-assistant" : rawActor;
     const addedIds: string[] = [];
     const skipped = [];
     for (const edit of input.edits) {
@@ -329,19 +327,16 @@ export class HubDesk implements Desk {
           : "The writer API cannot attach a reason to a passage proposal. Send this edit without a note." });
         continue;
       }
-      const result = await this.#request<Reply & { passage?: string; stem?: string }>("agent/version", {
-        path, who, principal: who, actor, quote: edit.find, text: edit.replace, basis: "instruction", request_id: randomUUID(),
-      });
-      const { status, data } = result;
+      const { status, body } = await this.#propose(path, who, { quote: edit.find, text: edit.replace }, by);
       if (status === 400 || status === 404 || status === 409 || status === 422) {
         skipped.push({ find: edit.find, reason: status === 409
           ? "The quoted words overlap a passage or the passage files changed. Open the piece again."
           : `The Descant server refused this passage proposal (HTTP ${status}). Check its quote, text and agent name.` });
         continue;
       }
-      this.#check(result);
-      if (!data.passage || !data.stem) throw new Error("The Descant server did not confirm the new passage version.");
-      addedIds.push(data.passage + ":" + data.stem);
+      this.#check({ status, data: body });
+      const { passage, version } = newVersion(body);
+      addedIds.push(passage.id + ":" + version.stem);
     }
     const draft = addedIds.length ? (await this.#must(id, who)).draft : current.draft;
     return { draft, added: draft.suggestions.filter((s) => addedIds.includes(s.id)), refused: skipped };

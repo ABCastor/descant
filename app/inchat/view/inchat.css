@@ -5,14 +5,19 @@
 html:not(.inchat) #frame { visibility: hidden; }
 html, body { height: 100%; }
 
-/* Not in a chat: publishing, versions, history, links, the library, search, and on the bar the More menu that holds
-   them. The phone keeps its Menu (K1-A's top row: mark, save state, Comments, Menu), holding only what a chat uses:
+/* Leave the full app's wide gutter between the closed mark and the words on docked cards. */
+.inchat #app:not([data-mode="phone"]) .cw-vmark { --vgut: 56px; }
+
+/* A chat hides publishing, draft history, links, the library and search, along with their More menu on the bar.
+   The phone keeps its Menu (K1-A's top row: mark, save state, Comments, Menu), holding only what a chat uses:
    Outline, Suggestions and Keep it, then Full screen and Settings. */
 .inchat #app :is([data-panel="drafts"], [data-panel="changes"], [data-panel="links"], [data-panel="workspace"], [data-panel="files"], [data-panel="for-you"], .capsule-publish, .find, #castor-tabs, .castor-tabs-fold, #saves-rail, #changes-notice) { display: none !important; }
 .inchat #app:not([data-mode="phone"]) #more-word { display: none !important; }
 .inchat #app #more-sheet :is(#menu-publish, #menu-library, #menu-articles, #menu-goal, #castor-shortcuts) { display: none !important; }
 .inchat #castor-settings :is(#settings-tab-panels, #settings-tab-account, #settings-tab-help) { display: none !important; }
 .inchat #castor-settings label.set-row:has(#set-agent-tray) { display: none !important; }
+.inchat-no-versions #castor-settings :is(.set-row:has(#set-versions, #set-version-typing, #set-version-liked), #set-version-download) { display: none !important; }
+.inchat-no-versions-note { color: var(--ink-2); font: 400 13px/1.45 var(--font-ui); margin: 0 0 12px; }
 
 /* The save state, where the app keeps its own: first on the bar's right; on the phone, after the mark (icon and word). */
 .inchat #app .inchat-save {

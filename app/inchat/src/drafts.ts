@@ -2,8 +2,10 @@
 // article folder. Its revision is a hash of its Markdown, so a save names the text it started from and a save from
 // an older text is refused as a conflict instead of overwriting (a retry of the very same text is not a conflict).
 // The front matter is the server's: the view and the assistant change only the Markdown under it.
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Desk } from "./desk.ts";
+import { NO_PASSAGES, bodyPassages, newVersion, outcome, passageSuggestions, records, versionOffsets, type Proposal, type VersionReply } from "./passage-data.ts";
+import { PassageStore } from "./passage-store.ts";
 import { newShareToken, parseShares, SHARE_RE, SHARES_FILE, sharesFile } from "./share.ts";
 import type { Actor, Writer, WritingSpace } from "./space.ts";
 
@@ -37,6 +39,7 @@ export interface Thread {
   status: string;
   done: boolean;
   replies: Reply[];
+  passage?: string;
 }
 
 export interface Suggestion {
@@ -51,6 +54,7 @@ export interface Suggestion {
   status: "pending" | "accepted" | "rejected";
   /** The writer API's passage can be kept even if it spans more than one editor block. */
   serverAnchored?: boolean;
+  passageVersion?: boolean;
   decided?: string;
 }
 
@@ -62,6 +66,7 @@ export interface Draft {
   revision: string;
   comments: Thread[];
   suggestions: Suggestion[];
+  passageCount?: number;
   /** The space's commit for the last change, when known. */
   commit?: string;
 }
@@ -105,6 +110,11 @@ export function splitArticle(text: string): { front: string; body: string } {
   let body = t.slice(end + 5);
   if (body.startsWith("\n")) body = body.slice(1);
   return { front, body };
+}
+
+function articlePrefix(file: string, markdown: string): string {
+  const source = file.replace(/\r\n?/g, "\n");
+  return source.slice(0, source.length - markdown.length);
 }
 
 const yamlValue = (v: string) => (/^[\w][\w .,'!?()-]*$/.test(v) && !/^(true|false|null|yes|no|~)$/i.test(v) && !/^\d/.test(v) ? v : JSON.stringify(v));
@@ -204,6 +214,7 @@ export function parseReview(text: string): Thread {
   const status = scalar("status") || "open";
   return {
     id: number, number, clientId: scalar("client_id") || undefined,
+    ...(scalar("passage") ? { passage: scalar("passage") } : {}),
     anchor: { quote: scalar("quote", "  "), prefix: scalar("prefix", "  "), suffix: scalar("suffix", "  "), blockText: scalar("block", "  "), version: scalar("version", "  ") },
     author: scalar("author") || first?.author || "You", by: (scalar("by") === "agent" ? "agent" : "human"), text: first ? textOf(first) : "",
     created: scalar("created"), status, done: status !== "open",
@@ -219,6 +230,8 @@ export interface DraftsOptions {
    * to this space's server when the chat cannot carry its calls. Without one, drafts have no door.
    */
   doorSecret?: string;
+  /** Anonymous link drafts retain their original review-file suggestions. */
+  privateLink?: boolean;
 }
 
 export class Drafts implements Desk {
@@ -227,11 +240,19 @@ export class Drafts implements Desk {
   private readonly space: WritingSpace;
   private readonly writer: Writer;
   private readonly doorSecret: string;
+  private readonly passageStore: PassageStore | null;
 
   constructor(space: WritingSpace, writer: Writer, opts: DraftsOptions = {}) {
     this.space = space;
     this.writer = writer;
     this.doorSecret = opts.doorSecret ?? "";
+    // Drafts already holds the space lock and refreshes once per turn, including batches of proposals.
+    this.passageStore = opts.privateLink ? null : new PassageStore({
+      kind: space.kind, where: space.where, setup: space.setup.bind(space), read: space.read.bind(space),
+      list: space.list.bind(space), commit: space.commit.bind(space), history: space.history.bind(space),
+      recorded: space.recorded.bind(space), changes: space.changes.bind(space),
+      dirty: space.dirty?.bind(space), deletedPaths: space.deletedPaths?.bind(space),
+    }, writer);
   }
 
   get where(): string {
@@ -320,7 +341,12 @@ export class Drafts implements Desk {
     const text = await this.space.read(this.path(id));
     if (text === null) return null;
     const { front, body } = splitArticle(text);
-    return { id, title: frontValue(front, "title") || firstHeading(body) || id, markdown: body, revision: revisionOf(body), comments: await this.threads(id), suggestions: await this.suggestions(id) };
+    const suggestions = await this.suggestions(id);
+    const versions = this.passageStore && (await this.space.list(this.path(id, "versions"))).length && await this.passageStore.get(id);
+    const data = versions && versions.status === 200 ? bodyPassages(records(versions.body), articlePrefix(text, body), body) : null;
+    if (data) suggestions.push(...passageSuggestions(data, body));
+    return { id, title: frontValue(front, "title") || firstHeading(body) || id, markdown: body, revision: revisionOf(body),
+      comments: await this.threads(id), suggestions, passageCount: data?.passages.length };
   }
 
   private async must(id: string): Promise<Draft> {
@@ -397,6 +423,43 @@ export class Drafts implements Desk {
 
   // ---- suggestions -------------------------------------------------------------------------------------------
 
+  versions(id: string, body: Record<string, unknown> | null, _by: Actor): Promise<VersionReply> {
+    return this.serial(async () => {
+      if (!this.passageStore) return { status: 501, body: { error: NO_PASSAGES } };
+      const file = await this.file(id);
+      if (file === null) return { status: 404, body: { error: "No draft has that id." } };
+      const { body: markdown } = splitArticle(file);
+      const front = articlePrefix(file, markdown);
+      const action = body && versionOffsets(body, front.length);
+      if (action && "articleBase" in action) {
+        if (action.articleBase !== revisionOf(markdown)) {
+          return { status: 409, body: { error: "The article changed. Open the passage again.", conflict: true } };
+        }
+        const latest = await this.passageStore.get(id);
+        if (latest.status >= 400) return latest;
+        action.articleBase = latest.body.articleSha;
+      }
+      const reply = action ? await this.passageStore.act(id, action) : await this.passageStore.get(id);
+      if (reply.status >= 400) return reply;
+      if (!action) return { ...reply, body: { ...bodyPassages(records(reply.body), front, markdown), articleSha: revisionOf(markdown) } };
+      if (!reply.body.versions) return reply;
+      const updated = action.action === "keep" ? await this.file(id) : file;
+      const next = splitArticle(updated ?? file).body;
+      return { ...reply, body: { ...reply.body, versions: { ...bodyPassages(records(reply.body.versions as Record<string, unknown>),
+        front, next), articleSha: revisionOf(next) } } };
+    });
+  }
+
+  proposeVersion(id: string, input: Proposal, by: Actor): Promise<VersionReply> {
+    return this.serial(() => this.propose(id, input, by));
+  }
+
+  private propose(id: string, input: Proposal, by: Actor): Promise<VersionReply> {
+    if (!this.passageStore) return Promise.resolve({ status: 501, body: { error: NO_PASSAGES } });
+    this.path(id);
+    return this.passageStore.agent(id, { ...input, request_id: randomUUID() }, by);
+  }
+
   private async suggestions(id: string): Promise<Suggestion[]> {
     const raw = await this.space.read(this.path(id, "review/suggestions.json"));
     if (!raw) return [];
@@ -416,7 +479,7 @@ export class Drafts implements Desk {
   suggest(id: string, input: { edits: Edit[] }, by: Actor): Promise<{ draft: Draft; added: Suggestion[]; refused: { find: string; reason: string }[] }> {
     return this.serial(async () => {
       const d = await this.must(id);
-      const list = d.suggestions.slice();
+      const list = d.suggestions.filter((s) => !s.passageVersion);
       let n = list.reduce((m, s) => Math.max(m, Number(s.id.slice(1)) || 0), 0);
       const added: Suggestion[] = [];
       const refused: { find: string; reason: string }[] = [];
@@ -425,6 +488,14 @@ export class Drafts implements Desk {
         try {
           if (e.find === e.replace) throw new Error("The replacement is the same as the words.");
           const a = anchorIn(d.markdown, e.find);
+          if (this.passageStore) {
+            if (e.note?.trim()) throw new Error("This home cannot attach a reason to a passage proposal. Send this edit without a note.");
+            const result = outcome(await this.propose(id, { quote: e.find, text: e.replace }, by));
+            const { passage, version } = newVersion(result);
+            added.push({ id: passage.id + ":" + version.stem, ...a, replace: version.text, note: "", by: version.by,
+              created: version.created, status: "pending", passageVersion: true });
+            continue;
+          }
           const s: Suggestion = { id: "s" + ++n, ...a, replace: e.replace, note: (e.note ?? "").trim(), by: by.name || "agent", created: now, status: "pending" };
           list.push(s);
           added.push(s);
@@ -432,7 +503,7 @@ export class Drafts implements Desk {
           refused.push({ find: e.find, reason: (err as Error).message });
         }
       }
-      if (added.length) {
+      if (added.length && !this.passageStore) {
         const what = added.length === 1 ? "one edit" : `${added.length} edits`;
         await this.space.commit({ [this.path(id, "review/suggestions.json")]: this.suggestionsFile(list) }, `${d.title}: ${what} suggested${trailers(this.writer, by)}`, this.writer);
       }
@@ -447,12 +518,35 @@ export class Drafts implements Desk {
   decide(id: string, input: { suggestion: string; decision: "accepted" | "rejected"; base: string; markdown?: string }, by: Actor): Promise<SaveResult> {
     return this.serial(async () => {
       const d = await this.must(id);
-      const list = d.suggestions.map((s) => ({ ...s }));
-      const s = list.find((x) => x.id === input.suggestion);
+      const s = d.suggestions.find((x) => x.id === input.suggestion);
       if (!s) throw new Error(`No suggestion ${clip(input.suggestion)} on this draft.`);
+      if (s.passageVersion && this.passageStore) {
+        if (input.base !== d.revision) return { ok: false, conflict: true, draft: d };
+        if (s.status === input.decision && (input.markdown === undefined || input.markdown === d.markdown)) return { ok: true, draft: d };
+        if (s.status !== "pending") throw new Error(`That suggestion is already ${s.status}.`);
+        const [passage, stem] = s.id.split(":");
+        const common = { passage, stem };
+        if (input.decision === "accepted") {
+          const current = records(outcome(await this.passageStore.get(id)));
+          const span = current.passages.find((p) => p.id === passage)?.span;
+          const file = (await this.file(id))!.replace(/\r\n?/g, "\n");
+          if (!span) throw new Error("The passage lost its place in the article. Open the piece again.");
+          const next = file.slice(0, span.start) + s.replace + file.slice(span.end);
+          if (input.markdown !== undefined && splitArticle(next).body !== input.markdown) {
+            throw new Error("Keeping this suggestion would save different words than the view shows. Open the piece again.");
+          }
+          const reply = await this.passageStore.act(id, { ...common, action: "keep", start: span.start, end: span.end,
+            quote: file.slice(span.start, span.end), articleBase: current.articleSha });
+          outcome(reply);
+        } else {
+          outcome(await this.passageStore.act(id, { ...common, action: "archive", archived: true }));
+        }
+        return { ok: true, draft: await this.must(id) };
+      }
       if (s.status !== "pending") throw new Error(`That suggestion is already ${s.status}.`);
       s.status = input.decision;
       s.decided = new Date().toISOString();
+      const list = d.suggestions.filter((s) => !s.passageVersion);
       const file = { [this.path(id, "review/suggestions.json")]: this.suggestionsFile(list) };
       const label = `“${clip(s.quote)}” → “${clip(s.replace)}”`;
       if (input.decision === "rejected") {
@@ -522,6 +616,7 @@ export class Drafts implements Desk {
       for (const t of input.threads.slice(0, 500)) {
         const clientId = String(t.clientId || t.id || "").slice(0, 80);
         const prior = known.find((k) => (clientId && k.clientId === clientId) || (t.number && k.number === t.number) || k.number === t.id);
+        if (prior?.passage) continue; // Keeping a version can move an ordinary comment to its stack in another card.
         const number = prior?.number ?? String(++n).padStart(3, "0");
         const thread: Thread = {
           id: number, number, clientId: prior?.clientId || (/^[A-Za-z0-9_-]{1,80}$/.test(clientId) ? clientId : undefined),

@@ -312,23 +312,25 @@
   var S = {
     path: '', data: null, source: '', spans: {}, open: null, run: null, tray: {}, talk: {}, draft: null,
     loading: 0, fetched: '', busy: false, forkedKept: {}, forking: {}, born: {}, anchorTimer: 0, saveTimers: {}, sending: {},
-    message: '', layer: null, tools: null, slot: null, focusKey: null, prefs: null, lost: [], local: {}
+    message: '', layer: null, tools: null, slot: null, focusKey: null, prefs: null, lost: [], local: {}, unkept: {}
   };
 
   function read(key, fallback) { try { var v = global.localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch (e) { return fallback; } }
   function write(key, value) { try { global.localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } }
-  /* `shown` is the Versions switch in Settings: off (as Descant ships, like the old whole-article
-     Versions word, which "Tools in More: Few" hid), the article shows no marks and no version controls.
+  /* The Versions switch starts on. Old `shown` values predate the change of default.
+     With the switch off, the article shows no marks and no version controls.
      Off changes nothing kept: versions stay in their files, agents still add them, the article's words
      are the kept version's words as always, and Settings counts the passages that have versions.
      New version (the menu, the phone bar, Alt+Enter) turns it on, so selecting words is never a dead end. */
-  function prefs() { if (!S.prefs) S.prefs = Object.assign({ fork: false, liked: false, shown: false }, read(PREFS, {})); return S.prefs; }
+  function prefs() { if (!S.prefs) S.prefs = Object.assign({ fork: false, liked: false }, read(PREFS, {})); return S.prefs; }
   function setPref(name, value) { prefs()[name] = value; write(PREFS, S.prefs); }
-  function shown() { return !!prefs().shown; }
+  function shown() { return prefs().chosen !== true || prefs().shown !== false; }
   function setShown(on) {
     on = !!on;
-    if (shown() === on) { paintSettings(); return on; }
+    var changed = shown() !== on;
+    prefs().chosen = true;
     setPref('shown', on);
+    if (!changed) { paintSettings(); return on; }
     if (!on) { S.open = null; S.run = null; hideTip(); }
     if (on && !S.data && articlePath() && !reviewing()) load(); else render();
     paintSettings();
@@ -395,6 +397,8 @@
 
   function call(payload, path) {
     path = path || S.path;
+    if (Castor.passageVersionsRequest) return Castor.passageVersionsRequest(payload);
+    if (Castor.inchat) return Promise.reject(new Error('Passage versions are unavailable in this card.'));
     var url = Castor.endpoints.api('versions') + (payload ? '' : '?path=' + encodeURIComponent(path));
     var init = payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ path: path, who: who() }, payload)) }
       : { cache: 'no-store' };
@@ -544,10 +548,22 @@
   /* -------------------------------------------------- typing in a version, never lost */
 
   function journal() { return read(JOURNAL, {}); }
+  function hasPendingWords() {
+    if (Object.keys(S.unkept).length) return true;
+    // A failed read cannot establish that this tab has no words waiting.
+    try {
+      var entries = JSON.parse(global.localStorage.getItem(JOURNAL) || '{}');
+      return Object.keys(entries).some(function (key) { return entries[key] && entries[key].tab === TAB; });
+    } catch (e) { return true; }
+  }
   function rememberAt(path, passageId, stem, text, base, fork) {
-    var j = journal();
-    j[jkey(passageId, stem, path) + (fork ? '#fork' : '')] = { path: path, passage: passageId, stem: stem, text: text, base: base, at: Date.now(), who: who(), tab: TAB, fork: !!fork };
-    if (!write(JOURNAL, j)) toast('This device could not keep your words. Keep this page open until they are saved.', null);
+    var j = journal(), k = jkey(passageId, stem, path) + (fork ? '#fork' : '');
+    j[k] = { path: path, passage: passageId, stem: stem, text: text, base: base, at: Date.now(), who: who(), tab: TAB, fork: !!fork };
+    if (write(JOURNAL, j)) delete S.unkept[k];
+    else {
+      S.unkept[k] = true;
+      toast('This device could not keep your words. Keep this page open until they are saved.', null);
+    }
   }
   function remember(p, stem, text, base) { rememberAt(S.path, p.id, stem, text, base, false); }
   // Words typed in a version that become a version of their own ("Makes a new version").
@@ -1243,6 +1259,15 @@
       }, 0);
     });
     root.addEventListener('mousedown', function (e) {
+      var button = e.target.closest && e.target.closest('button[data-vt]');
+      var row = button && button.closest('.cw-vrow');
+      var field = D.activeElement;
+      // WebKit can blur a field without focusing the button. Keep the compact row
+      // from collapsing under the press before the click reaches its action.
+      if (row && field && field.matches('.cw-vfield') && row.contains(field)) {
+        e.preventDefault();
+        return;
+      }
       var shown = e.target.closest && e.target.closest('.cw-vshown');
       if (!shown || readOnly() || e.target.closest('a')) return;
       e.preventDefault();
@@ -1524,6 +1549,7 @@
     fromSelection: fromSelection,
     shown: shown,
     setShown: setShown,
+    hasPendingWords: hasPendingWords,
     load: load,
     render: render,
     open: function (id) { A.open(id); },

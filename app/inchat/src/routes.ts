@@ -1,6 +1,7 @@
 // What a Descant server answers besides MCP, as plain functions of the request, so the local server (http.ts, Node) and
 // a server on the writer's own cloud account (cloud/worker.ts, a Cloudflare Worker) answer the same way:
 //   the view's door      /v1/d/<key>    GET reads the draft, POST {tool, arguments} runs one of the view's calls
+//                        /v1/d/<key>/versions reads and records passage versions for that same draft
 //   a shared piece       /s/<token>     GET, the piece read-only
 //   the server's key     /mcp needs DESCANT_KEY when the server has one: "Authorization: Bearer <key>", or /mcp/<key>
 //                                       for a chat whose connector form has no field for a key
@@ -8,9 +9,9 @@
 import { z } from "zod";
 import type { Desk } from "./desk.ts";
 import { sharePage } from "./share.ts";
-import { VIEW_SHAPES, viewCalls, type ServerOptions, type ViewTool } from "./server.ts";
+import { VIEW_SHAPES, versionResponse, viewCalls, type ServerOptions, type ViewTool } from "./server.ts";
 
-export const DOOR = /^\/v1\/d\/([A-Za-z0-9._-]{1,200})$/;
+export const DOOR = /^\/v1\/d\/([A-Za-z0-9._-]{1,200})(\/versions)?$/;
 export const SHARE = /^\/s\/([A-Za-z0-9_-]{22})$/;
 export const CORS = { "access-control-allow-origin": "*", "access-control-allow-methods": "GET, POST, OPTIONS", "access-control-allow-headers": "content-type", "access-control-max-age": "600", "access-control-allow-private-network": "true" };
 export const SECRET_HEADERS = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow, noarchive", "x-content-type-options": "nosniff" };
@@ -60,10 +61,25 @@ export const refused = (): Answer => ({ status: 401, body: "This Descant server 
  * The view's door. `key` is the door key from the path; `body` the POST body's text (null for GET). The key opens that
  * one draft; any origin may knock, because a chat's frame has its own origin or none, and no cookie is ever read.
  */
-export async function doorAnswer(opts: ServerOptions, key: string, method: string, body: string | null, allowWrite: (key: string) => boolean = () => true): Promise<Answer> {
+export async function doorAnswer(opts: ServerOptions, key: string, method: string, body: string | null, allowWrite: (key: string) => boolean = () => true, versions = false): Promise<Answer> {
   if (method === "OPTIONS") return { status: 204, body: "", headers: CORS };
   const id = opts.drafts.fromDoor(key);
   if (!id) return jsonAnswer(404, { error: "No draft has that door." }, CORS);
+  if (versions) {
+    let action: Record<string, unknown> | null = null;
+    if (method === "POST") {
+      if (!allowWrite(key)) return jsonAnswer(429, { error: "Too many saves; wait a little." }, CORS);
+      try {
+        const parsed: unknown = JSON.parse(body ?? "");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+        action = parsed as Record<string, unknown>;
+      } catch {
+        return jsonAnswer(400, { error: "Send one passage version action as JSON." }, CORS);
+      }
+    } else if (method !== "GET") return { status: 405, body: "", headers: { allow: "GET, POST, OPTIONS", ...CORS } };
+    const r = await versionResponse(opts.drafts, id, action);
+    return jsonAnswer(r.status, r.body, CORS);
+  }
   let tool: ViewTool = "read_draft", args: Record<string, unknown> = {};
   if (method === "POST") {
     try {

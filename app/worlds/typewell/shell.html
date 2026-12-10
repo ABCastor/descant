@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>(function(){try{if(!/^\/write(\/|$)/.test(location.pathname))return;if(window.fetch)window.__descantWhoami=fetch('/api/whoami',{cache:'no-store'});
+<script>/* descant-writer-boot */(function(){try{if(!/^\/write(\/|$)/.test(location.pathname))return;if(window.fetch)window.__descantWhoami=fetch('/api/whoami',{cache:'no-store'});
 var w=window,L='castor.keep.',U='castor.unsaved.';if(!w.indexedDB)return;
 w.__descantKept=new Promise(function(done){var local={},s=w.localStorage,i,k;try{for(i=0;i<s.length;i++){k=s.key(i);if(k&&(k.indexOf(L)===0||k.indexOf(U)===0))local[k]=s.getItem(k);}}catch(e){local=null;}
 var r=w.indexedDB.open('castor-keep',1);setTimeout(function(){done(null);},2000);

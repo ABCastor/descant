@@ -984,6 +984,7 @@ def build_inchat(out_path):
     shell = (world_dir / "shell.html").read_text("utf-8")
     skipped = "|".join(re.escape(n) for n in INCHAT_SKIP)
     shell = re.sub(r'<script src="[^"]*/engine/(?:%s)"></script>\n?' % skipped, "", shell)
+    shell = re.sub(r'<script>/\* descant-writer-boot \*/[\s\S]*?</script>\n?', "", shell)
     html, missing = inline(shell, world_dir, PUBLIC_WORLD, inchat_data(), skip=INCHAT_SKIP)
     if missing:
         raise SystemExit("the in-chat view could not inline: %s" % ", ".join(missing))
@@ -998,8 +999,6 @@ def build_inchat(out_path):
     html = html.replace("base + 'mark-' + theme + '.svg'", "%s[theme]" % json.dumps(marks))
     if html == before:
         raise SystemExit("signature.js no longer paints the mark the way the in-chat build replaces")
-    # The page is never its own server, whatever origin the chat gives its frame: the engine asks no /api route.
-    html = html.replace("global.location && global.location.protocol", "'inchat:'")
     # Everything after the data block waits for the bridge; the early theme in <head> still runs at once.
     at = DATA_RE.search(html).end()
     head, tail = html[:at], html[at:]

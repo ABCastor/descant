@@ -1,9 +1,8 @@
 // Descant's MCP server for chats: an assistant opens a draft, the writer edits it word by word in the Descant
 // editor the chat shows (an MCP App view, extension io.modelcontextprotocol/ui), the assistant reads their exact
 // Markdown and comments back and proposes edits the writer accepts or rejects in the editor.
-// Tools the model sees: open_draft, read_draft, suggest_edits, list_drafts. Tools only the view calls (hidden from
-// the model by `_meta.ui.visibility: ["app"]`): save_draft, save_comments, decide_suggestion, keep_version; they save without
-// a model turn. Every answer carries text, so a chat that shows no view still works.
+// The editor saves through app-only tools or its door, so it needs no model turn. Each model tool also answers in
+// text for chats that cannot display the editor.
 // The view's door: when this server answers over HTTP(S), each draft the view gets carries a door, a URL with a key
 // that opens that draft alone, and the view resource declares the door's origin (_meta.ui.csp.connectDomains). The
 // view then saves straight there, and only falls back to the chat's tool calls; a chat whose session for this server
@@ -15,6 +14,7 @@ import { wordCount, type Draft, type SaveResult, type Thread } from "./drafts.ts
 import type { Desk } from "./desk.ts";
 import { forgeLink } from "./share.ts";
 import type { Actor } from "./space.ts";
+import { NO_PASSAGES, listPassages, newVersion, outcome, records, type VersionReply } from "./passage-data.ts";
 
 export const VIEW_URI = "ui://descant/editor";
 export const SERVER_VERSION = "0.1.0";
@@ -24,8 +24,10 @@ export const SERVER_VERSION = "0.1.0";
 export const INSTRUCTIONS =
   "Descant shows a draft in an editor inside this chat, where the person changes the words, formats and comments themselves; the editor saves each change. " +
   "open_draft opens a piece in it, for a person who wants to edit a text themselves or asks for Descant. " +
-  "read_draft returns their exact current Markdown and comments, which may differ from what was last said in the chat. " +
-  "suggest_edits proposes replacements for exact words; the person accepts or rejects each one in the editor.";
+  "read_draft returns their exact current Markdown, comments and whether it has passage versions. " +
+  "list_versions reads the lettered wordings of each passage. propose_version adds an alternative wording when the person asks for one. " +
+  "suggest_edits proposes replacements for exact words. On a home with passage versions, they appear beside the passage. " +
+  "decide_suggestion records the person's explicit choice when the chat has no editor.";
 
 export interface ServerOptions {
   drafts: Desk;
@@ -90,6 +92,7 @@ export function draftText(d: Draft): string {
   ];
   const done = d.comments.filter((c) => c.done);
   if (done.length) parts.push("", `Closed comments (${done.length}):`, ...done.map(comment));
+  if (d.passageCount) parts.push("", `${d.passageCount} passage${d.passageCount === 1 ? " has" : "s have"} versions. list_versions returns their letters and wordings.`);
   if (d.suggestions.length) {
     parts.push("", "Your suggestions:");
     for (const s of d.suggestions) parts.push(`- ${s.id} “${s.quote}” → “${s.replace}”: ${s.status}`);
@@ -114,6 +117,16 @@ export const VIEW_SHAPES = {
 };
 export type ViewTool = keyof typeof VIEW_SHAPES;
 
+/** The same status and engine payload through the keyed door and through MCP. */
+export async function versionResponse(drafts: Desk, id: string, body: Args | null): Promise<VersionReply> {
+  if (!drafts.versions) return { status: 501, body: { error: NO_PASSAGES } };
+  try {
+    return await drafts.versions(id, body, { kind: "human" });
+  } catch (e) {
+    return { status: 500, body: { error: (e as Error).message } };
+  }
+}
+
 /** The view's calls over one desk, for the MCP tools and for the door alike. */
 export function viewCalls(opts: ServerOptions): Record<ViewTool, Call> & { data: (d: Draft) => Record<string, unknown> } {
   const { drafts } = opts;
@@ -121,7 +134,8 @@ export function viewCalls(opts: ServerOptions): Record<ViewTool, Call> & { data:
   const data = (d: Draft) => {
     const key = opts.doorOrigin ? drafts.door(d.id) : null;
     return {
-      id: d.id, title: d.title, revision: d.revision, markdown: d.markdown, comments: d.comments, suggestions: d.suggestions, writer: drafts.person,
+      id: d.id, title: d.title, revision: d.revision, markdown: d.markdown, comments: d.comments.filter((c) => !c.passage),
+      suggestions: d.suggestions, writer: drafts.person, passageVersions: !!drafts.versions,
       ...(drafts.hub ? { serverPiece: drafts.where } : {}),
       ...(key ? { door: `${opts.doorOrigin}/v1/d/${key}` } : {}),
       ...(key && drafts.links ? { page: `${opts.doorOrigin}/d/${key}` } : {}),
@@ -218,12 +232,12 @@ export function createServer(opts: ServerOptions): McpServer {
       : drafts.links
       ? `Opened “${d.title}” in the Descant editor as draft ${d.id} (${wordCount(d.markdown)} words). There is no account: the draft is a private link${data.page ? `, ${data.page}` : ""}; whoever has it can open and change the draft, and nobody else can find it. It expires after ${days ?? 30} days without being opened. The person can change words, format and comment directly in the editor, which saves by itself, and keep the draft for good from the link's page (download the folder, or send it to a git home). read_draft with draft_id "${d.id}" returns their current text.`
       : `Opened “${d.title}” in the Descant editor as draft ${d.id} (${wordCount(d.markdown)} words). The person can now change words, format and comment directly in the editor; it saves by itself to ${opts.where}. read_draft with draft_id "${d.id}" returns their current text.`;
-    return answer(text, { draft: data, where: opts.where });
+    return answer(drafts.links ? text + " " + NO_PASSAGES : text, { draft: data, where: opts.where });
   }));
 
   registerAppTool(server, "read_draft", titled({
     title: "Read a draft",
-    description: "Use before discussing or revising a draft that is open in Descant. Returns its exact current Markdown, as the person last saved it in the editor, with their comments (the quoted words and what they wrote) and the state of each suggested edit. Changes nothing.",
+    description: "Use before discussing or revising a draft that is open in Descant. Returns its exact saved Markdown, the writer's comments, the state of suggested edits and whether passages have versions. Changes nothing.",
     inputSchema: VIEW_SHAPES.read_draft,
     annotations: readOnly,
     _meta: dataOnly,
@@ -232,14 +246,14 @@ export function createServer(opts: ServerOptions): McpServer {
   registerAppTool(server, "suggest_edits", titled({
     title: "Suggest edits",
     description: "Use to propose changes to a draft that is open in Descant. Each edit names words that appear exactly once in its current Markdown (copy them exactly, Markdown marks included) and their replacement. " +
-      (drafts.hub ? "The writer's server records each as an agent passage version. Omit the note for this home. " : "An optional one-line reason is shown to the person. ") +
+      (drafts.versions ? "This home records each as an agent passage version. Omit the note for this home. " : "An optional one-line reason is shown to the person. ") +
       "The text does not change until the person accepts a suggestion in the editor. Words not found, or found more than once, are refused and named.",
     inputSchema: {
       draft_id: z.string(),
       edits: z.array(z.object({
         find: z.string().min(1).max(4000).describe("The exact words to replace, as they appear once in the draft."),
         replace: z.string().max(8000).describe("What to put in their place (may be empty to cut them)."),
-        note: z.string().max(300).optional().describe(drafts.hub ? "Unavailable for this home." : "Why, in one line, shown to the person."),
+        note: z.string().max(300).optional().describe(drafts.versions ? "Unavailable for this home." : "Why, in one line, shown to the person."),
       })).min(1).max(50),
     },
     annotations: writes,
@@ -247,10 +261,49 @@ export function createServer(opts: ServerOptions): McpServer {
   }), guarded(async ({ draft_id, edits }: { draft_id: string; edits: { find: string; replace: string; note?: string }[] }) => {
     const r = await drafts.suggest(draft_id, { edits }, assistant());
     const lines = [
-      r.added.length ? `Suggested ${r.added.length} edit${r.added.length === 1 ? "" : "s"} on “${r.draft.title}”; the person accepts or rejects each in the editor. read_draft shows what they decided.` : "No edit was suggested.",
+      r.added.length ? `Suggested ${r.added.length} edit${r.added.length === 1 ? "" : "s"} on “${r.draft.title}”. ${drafts.versions ? "Each appears as a passage version the writer can keep or archive." : "The writer can accept or reject each in the editor."}`
+        : "No edit was suggested.",
+      ...r.added.map((s) => `- ${s.id} “${s.quote}” → “${s.replace}”`),
       ...r.refused.map((x) => `Refused “${x.find.slice(0, 80)}”: ${x.reason}`),
     ];
     return answer(lines.join("\n"), { draft: draftData(r.draft), added: r.added, refused: r.refused });
+  }));
+
+  registerAppTool(server, "list_versions", titled({
+    title: "List passage versions",
+    description: "Use when the person asks to see alternative wordings of a Descant piece. Returns each passage, its lettered versions, who wrote them, which is kept, and which are hidden or archived, with comment counts. Changes nothing.",
+    inputSchema: VIEW_SHAPES.read_draft,
+    annotations: readOnly,
+    _meta: dataOnly,
+  }), guarded(async ({ draft_id }: { draft_id: string }) => {
+    if (!drafts.versions) return answer(NO_PASSAGES, { available: false, passages: [] });
+    const passages = listPassages(records(outcome(await versionResponse(drafts, draft_id, null))));
+    const lines = passages.flatMap((p) => [
+      `Passage ${p.id}, “${p.quote}” (${p.comment_count} comment threads)`,
+      ...p.versions.map((v) => `- ${v.letter} · ${v.by} (${v.kind})${v.kept ? " · kept" : ""}${v.hidden ? " · hidden" : ""}${v.archived ? " · archived" : ""} · ${v.comment_count} comment threads\n  ${v.text || "(left out)"}`),
+    ]);
+    return answer(lines.length ? lines.join("\n") : "This piece has no passage versions.", { available: true, passages });
+  }));
+
+  registerAppTool(server, "propose_version", titled({
+    title: "Propose a passage version",
+    description: "Use when the person asks for another wording of a Descant passage. Give its exact quote or its passage id from list_versions, and the new wording. Adds an agent version and returns its letter. The writer's kept words stay as they are.",
+    inputSchema: {
+      draft_id: z.string(),
+      quote: z.string().min(1).max(400_000).optional().describe("Exact Markdown of the passage, occurring once."),
+      passage_id: z.string().regex(/^[0-9]{3,}$/).optional().describe("The passage id from list_versions."),
+      text: z.string().max(400_000).describe("New wording in Markdown. Empty text proposes leaving out the passage."),
+    },
+    annotations: writes,
+    _meta: forModel,
+  }), guarded(async ({ draft_id, quote, passage_id, text }: { draft_id: string; quote?: string; passage_id?: string; text: string }) => {
+    if (!drafts.proposeVersion) return answer(NO_PASSAGES, { available: false });
+    if ((quote === undefined) === (passage_id === undefined)) throw new Error("Give one exact quote or one passage id.");
+    const proposal = quote !== undefined ? { quote, text } : { passage: passage_id!, text };
+    const { passage, version } = newVersion(outcome(await drafts.proposeVersion(draft_id, proposal, assistant())));
+    const d = await drafts.get(draft_id).catch(() => null);
+    return answer(`Added version ${version.letter} to passage ${passage.id}, “${passage.anchor.quote}”. The writer can keep or archive it in the editor.`,
+      { passage_id: passage.id, letter: version.letter, suggestion_id: passage.id + ":" + version.stem, ...(d ? { draft: draftData(d) } : {}) });
   }));
 
   registerAppTool(server, "share_draft", titled({
@@ -304,6 +357,17 @@ export function createServer(opts: ServerOptions): McpServer {
 
   // ---- the view's own tools ------------------------------------------------------------------------------------
 
+  registerAppTool(server, "passage_versions", titled({
+    title: "Passage versions in the editor",
+    description: "For the Descant editor: reads the current piece's passage versions, or records one of the writer's version actions.",
+    inputSchema: { draft_id: z.string(), body: z.record(z.string(), z.unknown()).nullable() },
+    annotations: { ...writes, destructiveHint: true },
+    _meta: viewOnly,
+  }), async ({ draft_id, body }) => {
+    const r = await versionResponse(drafts, draft_id, body);
+    return answer(r.status < 400 ? (body ? "Recorded the version action." : "Read passage versions.") : String(r.body.error), { status: r.status, body: r.body });
+  });
+
   registerAppTool(server, "save_draft", titled({
     title: "Save the writer's text",
     description: "For the Descant editor: saves the writer's Markdown if the draft is still at base_revision; otherwise saves nothing and returns the newer text as a conflict.",
@@ -322,10 +386,10 @@ export function createServer(opts: ServerOptions): McpServer {
 
   registerAppTool(server, "decide_suggestion", titled({
     title: "Accept or reject a suggestion",
-    description: "For the Descant editor: records the writer's decision on one suggested edit. Accepting saves the text with the edit (the editor's own text when it sends one) if the draft is still at base_revision.",
+    description: "Use to record the writer's explicit decision to accept or reject one suggested edit. Give its suggestion id and the current base revision. Accepting saves the text with the edit if the draft still matches that revision.",
     inputSchema: VIEW_SHAPES.decide_suggestion,
     annotations: writes,
-    _meta: viewOnly,
+    _meta: dataOnly,
   }), calls.decide_suggestion);
 
   registerAppTool(server, "keep_version", titled({

@@ -100,6 +100,39 @@ async function call(name, args) {
   if (r.isError) throw refusal(r);
   return r.structuredContent || {};
 }
+
+async function passageRequest(body) {
+  let reply;
+  const keep = body?.action === 'keep';
+  if (keep && (S.conflict || current() !== S.savedText)) throw new Error('Save the article before keeping a version.');
+  if (keep) S.hold = true;
+  try {
+    if (S.door) {
+      try {
+        const request = body ? { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(body) } : {};
+        const response = await fetch(S.door + '/versions', {
+          ...request, credentials: 'omit', cache: 'no-store',
+          ...(window.AbortSignal?.timeout ? { signal: AbortSignal.timeout(15000) } : {}),
+        });
+        reply = { status: response.status, body: await response.json() };
+      } catch (e) {
+        // A missing reply to a write can mean it landed. A second route must not add it again.
+        if (body || !canTools()) throw Object.assign(new Error('The writing home did not answer.'), { offline: true });
+      }
+    }
+    if (!reply) {
+      if (!canTools()) throw Object.assign(new Error('The writing home did not answer.'), { offline: true });
+      const r = await app.callServerTool({ name: 'passage_versions', arguments: { draft_id: S.id, body } }, { timeout: 20000 });
+      if (r.isError) throw refusal(r);
+      reply = r.structuredContent;
+    }
+    if (!reply?.body) throw new Error('The writing home did not return passage versions.');
+    if (reply.status >= 400) throw Object.assign(new Error(reply.body.error || `The server answered ${reply.status}.`), reply);
+    return reply.body;
+  } finally {
+    if (keep) S.hold = false;
+  }
+}
 /* The revision the server gives this text once saved (revisionOf in drafts.ts), or '' where the page cannot hash. */
 async function revisionOf(text) {
   try {
@@ -185,7 +218,8 @@ function boot(draft, opening) {
   S.commentsSaved = JSON.stringify((draft.comments || []).map(wireThread));
   const tag = document.getElementById('castor-data');
   const data = JSON.parse(tag.textContent);
-  data.piece = { title: draft.title, folder: 'inchat/' + draft.id, files: ['article.md'], fileEntries: [] };
+  data.piece = { title: draft.title, folder: (draft.passageVersions ? 'articles/' : 'inchat/') + draft.id, files: ['article.md'], fileEntries: [] };
+  // The engine still needs its initial document entry to mount the editor.
   data.versions = [{ id: 'v1', label: 'current', author: '', when: '', summary: '', markdown: opening.markdown }];
   data.current = 'v1';
   data.comments = opening.comments;
@@ -195,11 +229,30 @@ function boot(draft, opening) {
   tag.textContent = JSON.stringify(data).replace(/</g, '\\u003c');
   // The writer is the person in this chat: no sign-in to wait for before a comment is posted.
   window.Castor = window.Castor || {};
+  Castor.inchat = data.inchat === true;
   Castor.role = { reviewer: false, confirmed: true, name: '' };
+  if (draft.passageVersions) {
+    let tail = Promise.resolve();
+    Castor.passageVersionsRequest = (body) => {
+      const request = tail.then(() => passageRequest(body));
+      tail = request.catch(() => {});
+      return request;
+    };
+  }
   keepEditorOptions();
   sessionStorage.setItem('castor.session', JSON.stringify([writer.key]));
   runEngine();
   S.booted = true;
+  if (draft.passageVersions) {
+    Castor.saver.flush = settle;
+    Castor.saver.snapshot = () => ({
+      path: Castor.piecePath(), base: S.base, clean: !S.saving && !S.conflict && current() === S.savedText,
+    });
+    Castor.app.reload = reloadAfterVersion;
+    Castor.versions.setShown(true);
+  } else {
+    document.documentElement.classList.add('inchat-no-versions');
+  }
   const theme = ctx().theme;
   if ((theme === 'light' || theme === 'dark') && Castor.app && Castor.app.setTheme) Castor.app.setTheme(theme, false);
   chrome();
@@ -306,6 +359,12 @@ function chrome() {
   notice.hidden = true;
   const page = document.getElementById('page');
   if (page) page.insertBefore(notice, page.firstChild);
+  if (S.server.passageVersions === false) {
+    const note = document.createElement('p');
+    note.className = 'inchat-no-versions-note';
+    note.textContent = 'Passage versions are unavailable for private-link drafts.';
+    if (page) page.insertBefore(note, notice.nextSibling);
+  }
 }
 
 /* Puts each of the chat's controls where the current layout keeps its kind. Moves a node only when it is not already
@@ -409,6 +468,7 @@ async function save() {
       S.base = r.draft.revision;
       S.savedText = text;
       S.server = r.draft;
+      Castor.bus.emit('piece:saved', { path: Castor.piecePath() });
     }
     while (S.decisions.length) {
       const d = S.decisions[0];
@@ -451,7 +511,7 @@ function watchComments() {
 /* Wait for a save in flight, then save what is left, so a decision starts from the saved text. */
 async function settle() {
   for (let i = 0; i < 100 && S.saving; i++) await new Promise((r) => setTimeout(r, 50));
-  if (current() !== S.savedText) await save();
+  if (!S.saving) await save();
 }
 
 /* A suggestion the writer accepted or rejected. Accepting changes the editor's text (one undo step) and saves
@@ -569,21 +629,49 @@ function remount(markdown) {
     onComment: (a) => Castor.comments && Castor.comments.compose && Castor.comments.compose(a),
   });
 }
+async function reloadAfterVersion() {
+  S.hold = true;
+  try {
+    const { draft } = await call('read_draft', { draft_id: S.id });
+    if (current() !== S.savedText) {
+      S.conflict = draft;
+      showConflict(draft);
+      setState('conflict');
+      throw new Error('The version was kept. Choose how to handle the words you typed while it was saving.');
+    }
+    takeDraft(draft);
+    writeJournal();
+    tellLater();
+  } finally {
+    S.hold = false;
+  }
+}
+
+function takeDraft(draft) {
+  if (draft.revision !== S.base && current() === S.savedText && !S.saving) {
+    S.base = draft.revision;
+    S.savedText = draft.markdown;
+    remount(draft.markdown);
+  }
+  const comments = JSON.stringify((draft.comments || []).map(wireThread));
+  if (comments !== S.commentsSaved && JSON.stringify(commentsWire()) === S.commentsSaved) {
+    Castor.comments.replaceFromHome(draft.comments || []);
+    S.commentsSaved = JSON.stringify(commentsWire());
+  }
+  S.server = draft;
+  Castor.inchatSuggestions?.set(draft.suggestions);
+}
 /* Another copy of this draft (a newer card in the chat, the assistant's suggestions) may have saved: take its
    text when nothing typed here is waiting, and its suggestions always. */
 async function pull() {
   if (!S.booted || S.saving || S.hold || S.conflict || !canSave() || document.visibilityState === 'hidden') return;
   try {
+    const base = S.base;
     const r = await call('read_draft', { draft_id: S.id });
     const d = r.draft;
-    if (!d || S.hold || S.conflict) return;
-    if (d.revision !== S.base && current() === S.savedText && !S.saving) {
-      S.base = d.revision;
-      S.savedText = d.markdown;
-      remount(d.markdown);
-    }
-    S.server = d;
-    Castor.inchatSuggestions && Castor.inchatSuggestions.set(d.suggestions);
+    if (!d || S.hold || S.conflict || S.saving || base !== S.base) return;
+    takeDraft(d);
+    if (d.passageVersions) await Castor.versions.load();
   } catch { /* the next pull or save says so */ }
 }
 
@@ -640,10 +728,11 @@ async function opened(result) {
   const draft = sc && sc.draft;
   if (!draft || !draft.id) return;
   if (S.booted || S.opening) {
-    // The same draft again (a host that echoes results, or suggest_edits in this frame): new suggestions only.
+    // Some hosts reuse the card for a new proposal on the same draft.
     if (draft.id === S.id && Castor.inchatSuggestions) {
       Castor.inchatSuggestions.set(draft.suggestions || []);
-      if (sc.added && sc.added.length) Castor.panels.open('suggestions');
+      if (draft.passageVersions) Castor.versions.load();
+      if (sc.added?.some((s) => !s.passageVersion)) Castor.panels.open('suggestions');
     }
     return;
   }
@@ -674,7 +763,7 @@ async function opened(result) {
     if (Array.isArray(kept.decisions)) S.decisions = kept.decisions;
   }
   boot(server, opening);
-  if (sc.added && sc.added.length && Castor.inchatSuggestions.pending()) Castor.panels.open('suggestions');
+  if (sc.added?.some((s) => !s.passageVersion) && Castor.inchatSuggestions.pending()) Castor.panels.open('suggestions');
   tellLater();
 }
 

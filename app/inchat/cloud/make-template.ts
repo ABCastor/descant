@@ -11,7 +11,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = resolve(HERE, "..");
 const SITE = resolve(PKG, "..", "reviewers", "public");
 /** The server's own files the Worker needs: no Node-only file (config, http, links, git) is among them. */
-export const WORKER_SOURCES = ["server.ts", "drafts.ts", "desk.ts", "space.ts", "share.ts", "routes.ts", "github-space.ts", "tar.ts"];
+export const WORKER_SOURCES = ["server.ts", "drafts.ts", "desk.ts", "space.ts", "share.ts", "routes.ts", "github-space.ts", "tar.ts",
+  "passage-data.ts", "passage-store.ts", "passage-anchor.ts"];
 
 export function makeTemplate(out: string, repoUrl = "https://github.com/OWNER/descant-server"): string {
   out = resolve(out);

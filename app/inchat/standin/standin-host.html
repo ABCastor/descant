@@ -76,8 +76,13 @@ function withCsp(html, csp) {
 function mountView(turn, input, result) {
   const iframe = document.createElement("iframe");
   iframe.className = "view";
+  const query = new URLSearchParams(location.search);
+  if (query.has("tools-only") && result.structuredContent?.draft) {
+    result = structuredClone(result);
+    delete result.structuredContent.draft.door;
+  }
   // ?storage=1 gives the frame an origin, and so a storage, as Claude's own sandbox domain does.
-  iframe.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox" + (new URLSearchParams(location.search).get("storage") ? " allow-same-origin" : ""));
+  iframe.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox" + (query.get("storage") ? " allow-same-origin" : ""));
   iframe.title = "Descant editor";
   const n = frames.length + 1;
   frames.push(iframe);

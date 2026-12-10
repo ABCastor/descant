@@ -89,8 +89,7 @@
 
   function noteCritique(input) {
     var record = critiqueRecord(input);
-    var protocol = global.location && global.location.protocol;
-    if (protocol !== 'http:' && protocol !== 'https:') return storeCritique(record);
+    if (!servedOverHttp()) return storeCritique(record);
     return global.fetch('/api/review', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -176,8 +175,8 @@
     return { path: named.indexOf('/') > 0 ? named : DEFAULT_PIECE, explicit: inUrl };
   }
 
-  var PUBLIC_WRITER = readData().publicWriter === true || /^\/write(?:\/|$)/.test((global.location || {}).pathname || '');
-  var PUBLIC_REVIEWER = readData().publicReviewer === true || /^\/read(?:\/|$)/.test((global.location || {}).pathname || '');
+  var PUBLIC_WRITER = !Castor.inchat && (readData().publicWriter === true || /^\/write(?:\/|$)/.test((global.location || {}).pathname || ''));
+  var PUBLIC_REVIEWER = !Castor.inchat && (readData().publicReviewer === true || /^\/read(?:\/|$)/.test((global.location || {}).pathname || ''));
   Castor.role = Castor.role || { reviewer: false, confirmed: false, name: '' };
   Castor.roleFrom = function (payload) {
     if (!payload || typeof payload !== 'object' || payload.role !== 'reviewer') {
@@ -320,14 +319,68 @@
     if (PUBLIC_WRITER && roleSettled && Castor.role.confirmed && !reviewing()) stillSignedIn();
     else reconfirm();
   }
+  /* The writer shell names its release. HEAD revalidates it over the network:
+     the service worker only handles GET, including its offline fallback. */
+  var release = '', releaseCheckedAt = 0, releaseHiddenAt = null, releaseChecking = false;
+  function canCheckRelease() {
+    return PUBLIC_WRITER && Castor.role.confirmed && !reviewing() && !signedOut &&
+      (!global.navigator || global.navigator.onLine !== false);
+  }
+  function readRelease() {
+    releaseCheckedAt = Date.now();
+    return global.fetch('/write/', { method: 'HEAD', cache: 'no-cache', credentials: 'same-origin' }).then(function (response) {
+      if (!response.ok || !response.headers) return '';
+      var account = response.headers.get('X-Descant-Account');
+      var assets = response.headers.get('X-Descant-Assets');
+      return (!account || account === Castor.role.id) && /^[a-f0-9]{64}$/.test(assets || '') ? assets : '';
+    });
+  }
+  function rememberRelease() {
+    if (canCheckRelease() && global.fetch) readRelease().then(function (assets) { release = assets; }).catch(function () {});
+  }
+  function safeToReload() {
+    if (!canCheckRelease() || !onScreen() || !displayedPath || !liveState ||
+        liveState.path !== displayedPath || saver.path !== displayedPath || !saver.base || saver.timer || saver.inflight ||
+        ['ready', 'saved', 'restored'].indexOf(saver.state) < 0 || editorSource() !== saver.text || compositionActive()) return false;
+    var editor = Castor.editor;
+    if (editor && editor.getCurrentSource && editor.getCurrentSource() !== saver.text) return false;
+    if (Castor.versions && Castor.versions.hasPendingWords && Castor.versions.hasPendingWords()) return false;
+    var field = document.activeElement;
+    if (field && /^(INPUT|TEXTAREA)$/.test(field.tagName)) return false;
+    var overlays = 'dialog[open], [popover], [role="dialog"], [role="alertdialog"], [role="menu"], ' +
+      '#more-sheet, #castor-open-notice, .cw-picker, .changes-screen, .selection-menu[data-open="1"], .cw-vcompose, ' +
+      '#app:is([data-mode="phone"], [data-mode="tablet"]) .dock[data-open="1"]';
+    return !Array.prototype.some.call(document.querySelectorAll(overlays), function (el) { return !el.hidden && el.getClientRects().length; });
+  }
+  function checkRelease() {
+    if (!release || releaseChecking || !canCheckRelease() || !onScreen() || Date.now() - releaseCheckedAt < 60000) return;
+    releaseChecking = true;
+    var hiddenAt = releaseHiddenAt, revision = recoveryRevision, attachment = saveAttachment;
+    function stillSafe() {
+      return hiddenAt === releaseHiddenAt && revision === recoveryRevision && attachment === saveAttachment && safeToReload();
+    }
+    readRelease().then(function (assets) {
+      if (!assets || assets === release || !stillSafe() || !Castor.keep || !Castor.keep.mine) return;
+      return Castor.keep.mine().then(function (entries) {
+        if (entries.length || !stillSafe()) return;
+        keepPlace(displayedPath);
+        rememberPieceUrl(displayedPath);
+        global.location.reload();
+      });
+    }).catch(function () { /* A later return can try again. */ }).then(function () { releaseChecking = false; });
+  }
   // Reopening is the way back in: the server sends a page without a session to its sign-in,
   // and a page whose session is fine simply opens again.
   Castor.signin = function () { flushSave(true); try { if (signinAt) global.location.assign(signinAt); else global.location.reload(); } catch (e) { /* nothing to reopen */ } };
   if (global.addEventListener) {
     global.addEventListener('online', function () { reconfirm(); });
-    global.addEventListener('pageshow', backOnScreen);
+    global.addEventListener('pageshow', function (e) { backOnScreen(); if (e && e.persisted) checkRelease(); });
   }
-  if (document.addEventListener) document.addEventListener('visibilitychange', function () { if (!document.hidden) backOnScreen(); });
+  if (document.addEventListener) document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { releaseHiddenAt = Date.now(); return; }
+    backOnScreen();
+    if (releaseHiddenAt !== null && Date.now() - releaseHiddenAt >= 30000) checkRelease();
+  });
 
   var REVIEWER_WITHHELD = ['files', 'beside', 'changes', 'drafts', 'workspace', 'live', 'assist', 'for-you', 'links'];
   /* The palette rows a reader has a use for: going somewhere, the panels still
@@ -815,6 +868,7 @@
   }
 
   function openPiece(path) {
+    if (Castor.inchat) return Promise.resolve(false);
     var leaving = Castor.changes && Castor.changes.leaveFullView ? Castor.changes.leaveFullView() : Promise.resolve();
     return leaving.then(function () {
       bus.emit('piece:opening', { path: path });
@@ -1917,8 +1971,7 @@
   function loadPieces() {
     /* The strip needs a server, not live mode. A page opened from disk has no
        server and no other pieces to reach, so it asks nothing. */
-    var proto = (global.location && global.location.protocol) || '';
-    if (proto !== 'http:' && proto !== 'https:') return;
+    if (!servedOverHttp()) return;
     /* A browser that has shown the strip before keeps its row from the first
        frame, so the page does not move down when the list arrives. */
     if (recall('tabs')) ensureStrip();
@@ -2343,7 +2396,7 @@
   }
   function servedOverHttp() {
     var p = (global.location && global.location.protocol) || '';
-    return p === 'http:' || p === 'https:';
+    return !Castor.inchat && (p === 'http:' || p === 'https:');
   }
   /* The journal holds what is typed here; false when its last write reached no store. */
   function journalKeeps() { return !!(Castor.keep && Castor.keep.healthy()); }
@@ -4002,6 +4055,7 @@
     list: function () { return pieces.slice(); },
     /* The catalogue again, after articles were added (an import): the strip and Files. */
     refresh: function () {
+      if (Castor.inchat) return Promise.resolve(false);
       return global.fetch(Castor.endpoints.api('pieces'), { cache: 'no-store' }).then(function (r) {
         return r.ok ? r.json() : null;
       }).then(function (list) {
@@ -5195,9 +5249,9 @@
   /* --- boot ---------------------------------------------------------------- */
 
   function boot() {
-    var live = liveConfig();
-    /* Opened from disk there is no server to ask anything, so nothing waits. */
+    /* A disk page or chat card boots from its embedded data. */
     if (!servedOverHttp()) return bootWith(null);
+    var live = liveConfig();
     /* The page waits for the piece rather than showing the embedded one first and
        replacing it a moment later: one flash of the wrong article is worse than a
        beat of nothing. If the server cannot answer, the embedded block still boots.
@@ -5496,6 +5550,7 @@
     });
     bus.on('save:state', queuePiecePrefetch);
     bus.on('piece:opened', queuePiecePrefetch);
+    rememberRelease();
     var attached = attachSaver(live);
     /* A device copy is shown at once and settled with the server's answer afterwards, as an
        article reopened from the session cache is; the server's own answer is shown once

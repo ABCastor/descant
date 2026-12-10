@@ -243,7 +243,7 @@ export function handler(opts: HandlerOptions) {
         if (!raw) return json(res, 413, { error: "Too large." }, CORS);
         body = raw.toString("utf8");
       }
-      return send(res, await doorAnswer(serverOpts, door[1]!, req.method || "GET", body, (k) => doorWrites.take(k, limits.doorWritesPerMinute)));
+      return send(res, await doorAnswer(serverOpts, door[1]!, req.method || "GET", body, (k) => doorWrites.take(k, limits.doorWritesPerMinute), !!door[2]));
     }
 
     // ---- a piece its writer shared, read only ------------------------------------------------------------------

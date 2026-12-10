@@ -167,7 +167,7 @@
       }
       global.addEventListener('resize', queuePaint);
     },
-    set: function (list) { S.list = (list || []).map(function (s) { return Object.assign({}, s); }); render(); },
+    set: function (list) { S.list = (list || []).filter(function (s) { return !s.passageVersion; }).map(function (s) { return Object.assign({}, s); }); render(); },
     list: function () { return S.list.slice(); },
     pending: function () { return pending().length; },
     locate: locate,

@@ -271,13 +271,12 @@
     S.threads = (load() || []).map(normalise);
   }
 
-  /* The server stores review threads for articles and nothing else, so ask it
-     only about those. Any other piece -- the sample, a scratch file -- keeps
-     its comments in this browser, and `durable` says so honestly. */
+  /* The server stores review threads for articles. A chat card saves through
+     its own bridge, even when its piece uses the same article path. */
   var STORABLE = /^articles\/[^/]+\/article\.md$/;
   function storablePath() {
     var path = Castor.piecePath ? Castor.piecePath() : '';
-    return STORABLE.test(path) ? path : '';
+    return !Castor.inchat && STORABLE.test(path) ? path : '';
   }
   function available() {
     return S.loadedPath === piecePath() && !/^articles\/[^/]+\/drafts\//.test(piecePath());
@@ -2266,6 +2265,7 @@
 
   function reconcileLegacy(held, candidate, choice, storageKey) {
     var owner = reviewerIdentity(Castor.role), path = storablePath();
+    if (!path) return;
     function warn(reason) {
       if (key() === storageKey && Castor.bus && Castor.bus.emit) Castor.bus.emit('comments:unsaved', { path: path, held: true, reason: reason });
     }
@@ -5054,6 +5054,7 @@
     addFrom: addFrom,
     layout: layout,
     list: list,
+    replaceFromHome: function (threads) { S.threads = threads.map(normalise); schedule(); },
     open: open,
     tapPassage: tapPassage,
     compose: compose,

@@ -120,7 +120,7 @@ export class LinkDrafts implements Desk {
     let held = this.open.get(key);
     if (!held) {
       const space = new GitFolderSpace(join(dir, "folder"));
-      held = { space, drafts: new Drafts(space, NOBODY) };
+      held = { space, drafts: new Drafts(space, NOBODY, { privateLink: true }) };
       this.open.set(key, held);
     }
     return held;
@@ -160,7 +160,7 @@ export class LinkDrafts implements Desk {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
       const space = new GitFolderSpace(join(dir, "folder"));
-      const drafts = new Drafts(space, NOBODY);
+      const drafts = new Drafts(space, NOBODY, { privateLink: true });
       const d = await drafts.create(input, by);
       writeFileSync(join(dir, "meta.json"), JSON.stringify({ created: this.now(), touched: this.now() } satisfies Meta));
       this.open.set(key, { space, drafts });

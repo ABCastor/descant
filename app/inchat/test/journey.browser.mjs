@@ -161,44 +161,57 @@ try {
   assert.match(ctx.content[0].text, /read_draft/);
   record("the view told the model what changed (ui/update-model-context)", { context: ctx });
 
-  // 5. The assistant suggests two edits; a new card shows them as Descant suggestions.
+  // 5. The assistant suggests two edits; a new card shows two marks beside the affected passages.
   const sug = await page.evaluate((id) => window.assistant.call("suggest_edits", { draft_id: id, edits: [
-    { find: "a side effect", replace: "a by-product", note: "Plainer, and it keeps the point." },
-    { find: "by centuries", replace: "for centuries", note: "Duration, not margin." },
+    { find: "a side effect", replace: "a by-product" },
+    { find: "by centuries", replace: "for centuries" },
   ] }), id);
   assert.equal(sug.structuredContent.added.length, 2);
   const f2 = await frameOf(1);
-  await f2.waitForFunction(() => document.querySelectorAll(".inchat-sg[data-state=pending]").length === 2, null, { timeout: 15000 });
+  await f2.waitForFunction(() => document.querySelectorAll(".cw-vmark").length === 2, null, { timeout: 15000 });
   const card1 = (await cards())[1];
   await card1.scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
   await snap("suggestions-shown", card1);
-  record("suggest_edits: the writer sees two suggestions in the editor");
+  record("suggest_edits: the writer sees a mark at each passage");
 
-  // 6. Accept the first, reject the second.
+  // 6. Keep the first proposed wording and archive the second.
   f = f2;
-  await f2.locator('.inchat-sg[data-sg="s1"] [data-sg-act="accept"]').click();
-  await f2.waitForFunction(() => document.querySelector('.inchat-sg[data-sg="s1"]')?.dataset.state !== "pending" || !document.querySelector('.inchat-sg[data-sg="s1"] [data-sg-act]'), null, { timeout: 15000 });
-  await f2.locator('.inchat-sg[data-sg="s2"] [data-sg-act="reject"]').click();
-  await f2.waitForFunction(() => !document.querySelector(".inchat-sg[data-state=pending]"), null, { timeout: 15000 });
+  const [yes, no] = sug.structuredContent.added.map((s) => s.id.split(":")[0]);
+  await f2.locator(`.cw-vmark[data-passage="${yes}"]`).click();
+  await f2.getByRole("button", { name: "Keep B", exact: true }).click();
+  await f2.waitForFunction(() => Castor.editor.getCurrentSource().includes("a by-product"), null, { timeout: 15000 });
+  await f2.locator("#page-article[data-versions-busy]").waitFor({ state: "detached" });
+  await f2.locator(`.cw-vmark[data-passage="${no}"]`).click();
+  // On a compact card the row shows its actions when the writer clicks the version's words.
+  const secondStack = f2.locator(`.cw-versions-slot[data-passage="${no}"]`);
+  await secondStack.locator(".cw-vshown").click();
+  await secondStack.locator('.cw-vfield[aria-label="Version B"]:focus').waitFor({ state: "visible" });
+  await f2.evaluate((id) => {
+    document.addEventListener("click", (event) => {
+      if (event.target.closest('[data-vt="archive"]')?.dataset.passage === id) window.archiveClickLanded = true;
+    }, { capture: true });
+  }, no);
+  await secondStack.getByRole("button", { name: "Archive B", exact: true }).click();
+  assert.equal(await f2.evaluate(() => window.archiveClickLanded), true, "Archive B receives the click while the version field is focused");
+  await f2.waitForFunction((id) => Castor.versions.state().passages.find((p) => p.id === id)?.versions.includes("B-archived"), no);
   assert.match(await typed(), /The dam is a by-product of a grudge\./);
   await f2.waitForFunction(() => document.querySelector(".inchat-save").dataset.state === "saved", null, { timeout: 15000 });
   await snap("suggestions-decided", card1);
-  record("the writer accepted s1 and rejected s2 in the editor");
+  record("the writer kept the first proposal and archived the second");
 
   // 7. The next read has the accepted edit, and only it.
   const read2 = await page.evaluate((id) => window.assistant.call("read_draft", { draft_id: id }), id);
   const after = expected.replace("a side effect", "a by-product");
   assert.equal(read2.structuredContent.draft.markdown, after);
-  assert.deepEqual(read2.structuredContent.draft.suggestions.map((s) => s.status), ["accepted", "rejected"]);
+  const listed = await page.evaluate((id) => window.assistant.call("list_versions", { draft_id: id }), id);
+  assert.equal(listed.structuredContent.passages.find((p) => p.id === yes).versions[1].kept, true);
+  assert.equal(listed.structuredContent.passages.find((p) => p.id === no).versions[1].archived, true);
   record("read_draft after the decisions: accepted edit in, rejected edit out", { markdown: read2.structuredContent.draft.markdown });
 
   // 8. Offline: words typed while the server cannot be reached stay in the view and are saved when it returns.
-  // The Suggestions sheet goes down first (Escape, as every Descant sheet), so the text is there to click.
-  await f2.locator(".inchat-sg-panel").click({ position: { x: 4, y: 4 } }).catch(() => {});
-  await page.keyboard.press("Escape");
-  await f2.waitForFunction(() => !document.querySelector(".inchat-sg-panel") || document.querySelector(".inchat-sg-panel").getBoundingClientRect().top >= innerHeight - 2 || !document.querySelector(".inchat-sg-panel").offsetParent, null, { timeout: 5000 }).catch(() => {});
-  await page.waitForTimeout(500);
+  await f2.locator(`[data-vt="fold"][data-passage="${no}"]`).press("Escape");
+  await f2.locator(`.cw-vmark[data-passage="${no}"]`).waitFor({ state: "visible" });
   await offline(true);
   // The caret after the paragraph's last full stop: a click on its right half (End does not move it on a Mac).
   const end = await box(f2, "centuries.");

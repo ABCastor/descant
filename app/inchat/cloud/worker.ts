@@ -72,7 +72,7 @@ export class DescantDesk extends DurableObject<Env> {
     const desk = this.ready();
     const opts: ServerOptions = { drafts: desk.drafts, where: desk.home.replace(/\.git$/, ""), view: desk.view, doorOrigin: url.origin, home: desk.home, reachable: true };
     const door = DOOR.exec(url.pathname);
-    if (door) return respond(await doorAnswer(opts, door[1]!, request.method, request.method === "POST" ? await request.text() : null));
+    if (door) return respond(await doorAnswer(opts, door[1]!, request.method, request.method === "POST" ? await request.text() : null, undefined, !!door[2]));
     const shared = SHARE.exec(url.pathname);
     if (shared) return respond(await shareAnswer(desk.drafts, shared[1]!, request.method));
     // /mcp: the Worker let it through with the key. Stateless, as on the writer's computer: one server per request.

@@ -1152,6 +1152,7 @@
     register({
       id: 'share.people', title: 'People and sharing', hint: 'who outside can read what', section: 'Sharing',
       when: function () {
+        if (Castor.inchat) return false;
         var p = (global.location && global.location.protocol) || '';
         var install = Castor.app && Castor.app.data && Castor.app.data.install;
         if (install && install.kind === 'personal') return false;

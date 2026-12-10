@@ -129,6 +129,26 @@ try {
     assert.match(gh.files().get(`articles/${draft.id}/article.md`)!, /a grudge against running water|a grudge of running water/);
     assert.match(gh.log()[0]!.message, /the writer's edit\n\nPrincipal: ada\nActor: human/);
   });
+  await step("a passage proposal and Keep reach the GitHub writing home through the same door", async () => {
+    const proposed = await call("propose_version", { draft_id: draft.id, quote: "a grudge", text: "an aversion" });
+    assert.equal(proposed.structuredContent.letter, "B");
+    const url = draft.door + "/versions";
+    const data = await (await fetch(url)).json() as any;
+    const [passage] = data.passages;
+    const response = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({
+      action: "keep", passage: passage.id, stem: passage.versions[1].stem, articleBase: data.articleSha, ...passage.span, quote: "a grudge",
+    }) });
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.match(gh.files().get(`articles/${draft.id}/article.md`)!, /an aversion of running water/);
+    assert.equal((await call("list_versions", { draft_id: draft.id })).structuredContent.passages[0].versions[1].kept, true);
+    // Keep the original wording for the share and restart checks below.
+    const current = (await response.json() as any).versions;
+    const p = current.passages[0];
+    const undo = await fetch(url, { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({
+      action: "keep", passage: p.id, stem: p.versions[0].stem, articleBase: current.articleSha, ...p.span, quote: "an aversion",
+    }) });
+    assert.equal(undo.status, 200, await undo.clone().text());
+  });
   await step("share_draft: a read-only link that shows the text and nothing else, and stops", async () => {
     const r = await call("share_draft", { draft_id: draft.id });
     shareLink = r.structuredContent.link;

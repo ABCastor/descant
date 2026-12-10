@@ -10,7 +10,7 @@
 // The token needs "Contents: read and write" on this one repository; it is sent only to the API and never stored.
 // No Node API here: it runs in a Worker and in Node alike.
 import { untar } from "./tar.ts";
-import { layoutFiles, safePath, type SetupReport, type Writer, type WritingSpace } from "./space.ts";
+import { layoutFiles, safePath, spaceQueue, type SpaceCommit, type SpaceChange, type SetupReport, type Writer, type WritingSpace } from "./space.ts";
 
 export interface GitHubHome {
   /** "owner/name" */
@@ -39,6 +39,7 @@ function base64(text: string): string {
 export class GitHubSpace implements WritingSpace {
   readonly kind = "github";
   readonly where: string;
+  readonly exclusive = spaceQueue();
   private readonly home: Required<GitHubHome>;
   private readonly fetcher: typeof fetch;
   private files = new Map<string, string>();
@@ -61,12 +62,12 @@ export class GitHubSpace implements WritingSpace {
     return this.head;
   }
 
-  private async call(method: string, path: string, body?: unknown): Promise<Response> {
+  private async call(method: string, path: string, body?: unknown, accept = "application/vnd.github+json"): Promise<Response> {
     return this.fetcher(`${this.home.api}/repos/${this.home.repo}${path}`, {
       method,
       headers: {
         authorization: `Bearer ${this.home.token}`,
-        accept: "application/vnd.github+json",
+        accept,
         "x-github-api-version": "2022-11-28",
         "user-agent": "descant",
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -120,7 +121,7 @@ export class GitHubSpace implements WritingSpace {
     if (!r.ok || !r.body) throw await this.failure(r);
     const archive = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
     const files = new Map<string, string>();
-    const decode = new TextDecoder();
+    const decode = new TextDecoder("utf-8", { ignoreBOM: true });
     for (const [name, bytes] of untar(archive)) {
       const path = name.slice(name.indexOf("/") + 1); // the archive's top folder is <owner>-<repo>-<sha>
       if (path) files.set(path, decode.decode(bytes));
@@ -157,15 +158,16 @@ export class GitHubSpace implements WritingSpace {
     return [...names].sort();
   }
 
-  async commit(files: Record<string, string>, message: string, writer: Writer): Promise<string> {
+  async commit(files: Record<string, string | null>, message: string, writer: Writer): Promise<string> {
     await this.ready();
-    const changed = Object.entries(files).filter(([p, text]) => this.files.get(safePath(p)) !== text);
-    if (!changed.length) return (this.head ?? "").slice(0, 12);
+    const changed = Object.entries(files).filter(([p, text]) => (this.files.get(safePath(p)) ?? null) !== text);
+    if (!changed.length) return this.head ?? "";
     const who = { name: writer.name, email: writer.email, date: new Date().toISOString() };
     let rest = changed;
     if (this.empty) {
       // git's API cannot build on an empty repository; the contents API makes its first commit from one file.
       const [path, text] = changed[0]!;
+      if (text === null) throw new Error("An empty home has no file to remove.");
       const made = await this.json<{ commit: { sha: string; tree: { sha: string } } }>("PUT", `/contents/${path.split("/").map(encodeURIComponent).join("/")}`, {
         message, content: base64(text), branch: this.home.branch, author: who, committer: who,
       });
@@ -174,11 +176,11 @@ export class GitHubSpace implements WritingSpace {
       this.tree = made.commit.tree.sha;
       this.empty = false;
       rest = changed.slice(1);
-      if (!rest.length) return this.head.slice(0, 12);
+      if (!rest.length) return this.head;
     }
     const tree = await this.json<{ sha: string }>("POST", "/git/trees", {
       ...(this.tree ? { base_tree: this.tree } : {}),
-      tree: rest.map(([path, content]) => ({ path, mode: "100644", type: "blob", content })),
+      tree: rest.map(([path, content]) => ({ path, mode: "100644", type: "blob", ...(content === null ? { sha: null } : { content }) })),
     });
     const commit = await this.json<{ sha: string }>("POST", "/git/commits", { message, tree: tree.sha, parents: this.head ? [this.head] : [], author: who, committer: who });
     const r = this.head
@@ -189,9 +191,52 @@ export class GitHubSpace implements WritingSpace {
       throw new HomeMoved();
     }
     if (!r.ok) throw await this.failure(r);
-    for (const [p, text] of rest) this.files.set(p, text);
+    for (const [p, text] of rest) {
+      if (text === null) this.files.delete(p);
+      else this.files.set(p, text);
+    }
     this.head = commit.sha;
     this.tree = tree.sha;
-    return commit.sha.slice(0, 12);
+    return commit.sha;
+  }
+
+  async *history(path: string): AsyncIterable<SpaceCommit> {
+    safePath(path);
+    await this.ready();
+    if (!this.head) return;
+    const query = new URLSearchParams({ sha: this.head, path, per_page: "100" });
+    type Entry = { sha: string; commit: { message: string }; parents: { sha: string }[] };
+    for (let page = 1; ; page++) {
+      query.set("page", String(page));
+      const entries = await this.json<Entry[]>("GET", "/commits?" + query);
+      for (const entry of entries) {
+        yield { id: entry.sha, message: entry.commit.message, parents: entry.parents.map((parent) => parent.sha) };
+      }
+      if (entries.length < 100) break;
+    }
+  }
+
+  async changes(id: string): Promise<SpaceChange[]> {
+    const changes: SpaceChange[] = [];
+    for (let page = 1; ; page++) {
+      type Result = { files: { filename: string; status: string; previous_filename?: string }[] };
+      const { files } = await this.json<Result>("GET", `/commits/${encodeURIComponent(id)}?per_page=100&page=${page}`);
+      for (const file of files) {
+        changes.push({ path: file.filename, deleted: file.status === "removed" });
+        if (file.previous_filename) changes.push({ path: file.previous_filename, deleted: true });
+      }
+      if (files.length < 100) return changes;
+    }
+  }
+
+  async recorded(path: string, id?: string): Promise<string | null> {
+    safePath(path);
+    await this.ready();
+    if (!id || id === this.head) return this.read(path);
+    const url = path.split("/").map(encodeURIComponent).join("/");
+    const response = await this.call("GET", `/contents/${url}?ref=${encodeURIComponent(id)}`, undefined, "application/vnd.github.raw+json");
+    if (response.status === 404) return null;
+    if (!response.ok) throw await this.failure(response);
+    return new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(await response.arrayBuffer());
   }
 }

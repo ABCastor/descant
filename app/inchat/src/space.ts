@@ -36,6 +36,29 @@ export interface SetupReport {
   commit: string | null;
 }
 
+export interface SpaceCommit {
+  id: string;
+  message: string;
+  parents: string[];
+}
+
+export interface SpaceChange {
+  path: string;
+  deleted: boolean;
+}
+
+/** Serialize operations on a single in-process copy of a writing space. */
+export function spaceQueue() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const next = tail.then(work);
+    tail = next.catch(() => undefined);
+    return next;
+  };
+}
+
+export class UnsafeSpacePath extends Error {}
+
 export interface WritingSpace {
   readonly kind: string;
   /** Where it lives, for people: a folder path, or "memory". */
@@ -47,11 +70,21 @@ export interface WritingSpace {
   /** The names directly inside a folder (files and folders), sorted; [] when it does not exist. */
   list(dir: string): Promise<string[]>;
   /**
-   * Write these files (path -> text) as one commit, signed by the writer, with this message, and return the
+   * Write or remove these files (path -> text or null) as one commit, signed by the writer, with this message, and return the
    * commit's id. A path whose text is unchanged is left out; with nothing changed no commit is made and the
-   * current head is returned. Never deletes.
+   * current head is returned. requireClean asks a working-copy adapter to refuse pending work on these paths.
    */
-  commit(files: Record<string, string>, message: string, writer: Writer): Promise<string>;
+  commit(files: Record<string, string | null>, message: string, writer: Writer, options?: { requireClean?: boolean }): Promise<string>;
+  /** Reachable commits touching this file or directory, newest first. */
+  history(path: string): AsyncIterable<SpaceCommit>;
+  /** Paths changed by a single-parent commit. */
+  changes(id: string): Promise<SpaceChange[]>;
+  /** File as recorded in a commit (defaults to HEAD, even when the working copy is dirty). */
+  recorded(path: string, id?: string): Promise<string | null>;
+  /** Whether a working directory has staged, unstaged or untracked changes under this path. */
+  dirty?(path: string): Promise<boolean>;
+  /** Paths deleted anywhere in history, including manual Git deletions when available. */
+  deletedPaths?(path: string): Promise<string[]>;
   /**
    * Run work with no other process changing this space meanwhile (a home that more than one process can write, such
    * as a folder, has one; a space only this process holds needs none).
@@ -78,7 +111,7 @@ export function layoutFiles(writer: Writer): Record<string, string> {
 /** A safe relative path inside the space: no absolute path, no "..", no empty part. */
 export function safePath(path: string): string {
   const parts = path.split("/");
-  if (!path || path.startsWith("/") || parts.some((p) => p === "" || p === "." || p === ".." || p.includes("\\") || p.includes("\0"))) {
+  if (!path || path.startsWith("/") || parts.some((p) => p === "" || p === "." || p === ".." || p.toLowerCase() === ".git" || p.includes("\\") || p.includes("\0"))) {
     throw new Error(`Not a path inside the writing space: ${JSON.stringify(path)}`);
   }
   return path;
