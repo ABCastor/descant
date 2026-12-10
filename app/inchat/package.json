@@ -1,0 +1,26 @@
+{
+  "name": "descant-inchat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Descant inside any chat: an MCP server whose view is the Descant editor.",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "build:view": "python3 ../build.py --inchat",
+    "check": "tsc --noEmit",
+    "test": "node --test 'test/**/*.test.ts'",
+    "stdio": "node src/stdio.ts",
+    "http": "node src/http.ts",
+    "cloud:template": "node cloud/make-template.ts",
+    "test:cloud": "node test/cloud.wrangler.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5",
+    "typescript": "7.0.2"
+  }
+}

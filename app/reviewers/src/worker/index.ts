@@ -3,6 +3,7 @@
 // that here and pulls the comments back, always calling out (sync.ts), never called.
 
 import { adminRoute } from "./admin.ts";
+import { chatAuthorization } from "./founder-keys.ts";
 import { authenticatedFounder, founderPasswordSettings, founderPasswordSignIn } from './founder-password.ts';
 import { emailCodeRoute, founderLinkRoute, joinRoute, readerCookie, resetRoute, signInRoute, signOutRoute } from "./auth.ts";
 import { readerApi } from "./reader.ts";
@@ -48,6 +49,16 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (url.protocol !== "https:" && url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
     url.protocol = "https:";
     return secure(redirect(url.toString(), [], 301));
+  }
+
+  const authorization = chatAuthorization(req, path);
+  if (authorization !== null) {
+    try {
+      return await writerRoute(req, env, url, authorization);
+    } catch {
+      console.error("Chat key request failed");
+      return secure(json({ ok: false, reason: "writer-unavailable" }, 500));
+    }
   }
 
   // The private server, with its token: no cookies, no pages.
@@ -98,7 +109,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/admin" || path.startsWith("/admin/")) {
     const founder = await authenticatedFounder(req, env);
     if (!founder) return secure(message("Founders only", "Open People and sharing from the writing app's command palette; it opens this page signed in.", 401));
-    return secure(await adminRoute(req, env, url, founder.subject));
+    return secure(await adminRoute(req, env, url, founder));
   }
 
   if (path.startsWith("/api/")) {

@@ -1,5 +1,6 @@
 // The public writer has its own namespace and founder identity, independent of
 // reader sessions. Only this server supplies the per-founder origin credential.
+import { authenticatedChatKey } from "./founder-keys.ts";
 import { authenticatedFounder, passwordsOn } from "./founder-password.ts";
 import type { Env } from "./store.ts";
 import { FOUNDER_COOKIE, backCookie, cookie, founderMaxAge, readCookie, sha256Hex, signFounderSession, type FounderSession } from "./session.ts";
@@ -10,6 +11,9 @@ const MAX_RESPONSE = 24 * 1024 * 1024;
 const TIMEOUT_MS = 25_000;
 const READ = new Set(["whoami", "pieces", "piece", "piece/live", "piece/day", "site-tags", "drafts", "versions", "comments", "search", "mentions", "graph", "canvas", "files/content", "publication", "publish/health", "publish/job", "sync", "save-status", "offline"]);
 const WRITE = new Set(["piece", "pieces/new", "import", "drafts", "versions", "comments", "comments/action", "mentions/read", "files/mkdir", "files/upload", "files/move", "files/order", "share/admin-link", "share/article", "agent/batch", "publish/start"]);
+const KEY_READ = new Set(["whoami", "pieces", "piece", "save-status", "sync", "drafts", "versions", "comments", "search"]);
+const KEY_WRITE = new Set(["piece", "pieces/new", "drafts", "versions", "comments", "comments/action", "agent/version"]);
+const WRITER_API = "/write/api/";
 const STATIC: Record<string, string> = {
   "/write/": "text/html; charset=utf-8",
   "/write/sw.js": "text/javascript; charset=utf-8",
@@ -183,14 +187,24 @@ async function renewed(req: Request, env: Env, session: FounderSession | undefin
   return out;
 }
 
-export async function writerRoute(req: Request, env: Env, url: URL): Promise<Response> {
+export async function writerRoute(req: Request, env: Env, url: URL, authorization?: string): Promise<Response> {
   if (env.PUBLIC_REQUESTS && !(await env.PUBLIC_REQUESTS.limit({ key: req.headers.get("CF-Connecting-IP") || "unknown" })).success) return fail("rate-limited", 429, { "Retry-After": "60" });
+  if (authorization !== undefined) {
+    const refuse = (reason: string, status: number) => secure(json({ ok: false, reason }, status));
+    const site = req.headers.get("Sec-Fetch-Site");
+    if (req.headers.has("Origin") || (site !== null && site !== "none")) return refuse("cross-site", 403);
+    const api = url.pathname.startsWith(WRITER_API) ? url.pathname.slice(WRITER_API.length) : "";
+    if (!(req.method === "GET" && KEY_READ.has(api)) && !(req.method === "POST" && KEY_WRITE.has(api))) return refuse("key-scope", 403);
+    const principal = await authenticatedChatKey(env, authorization);
+    if (!principal) return refuse("key-refused", 401);
+    return writerResponse(req, env, url, principal, true);
+  }
   const session = await authenticatedFounder(req, env);
   const response = await writerResponse(req, env, url, session?.subject);
   return response.status === 401 || response.status === 403 ? response : renewed(req, env, session, response);
 }
 
-async function writerResponse(req: Request, env: Env, url: URL, principal: string | undefined): Promise<Response> {
+async function writerResponse(req: Request, env: Env, url: URL, principal: string | undefined, chatKey = false): Promise<Response> {
   if (!principal) {
     const document = req.method === "GET" && ["/write", "/write/"].includes(url.pathname)
       && headerParts(req.headers.get("Accept") || "", ",").some(member => {
@@ -207,29 +221,32 @@ async function writerResponse(req: Request, env: Env, url: URL, principal: strin
   }
   // The writer answers only on the address the deployment names (APP_URL in its wrangler config).
   if (!env.APP_URL) return fail("writer-not-configured", 503);
-  const publicOrigin = env.APP_URL;
-  if (url.origin !== new URL(publicOrigin).origin) return fail("invalid-host", 403);
+  const publicOrigin = new URL(env.APP_URL).origin;
+  if (url.origin !== publicOrigin) return fail("invalid-host", 403);
   const originHeader = req.headers.get("Origin");
-  const site = req.headers.get("Sec-Fetch-Site");
-  // A signed-in founder may follow an external navigation into the shell.
-  // Controlled Chrome navigations report destination empty. Frame-ancestors
-  // blocks embedding; API calls and mutations still require the site's page.
-  const entry = req.method === "GET" && ["/write", "/write/"].includes(url.pathname)
-    && originHeader === null && ["cross-site", "same-site"].includes(site || "")
-    && req.headers.get("Sec-Fetch-Mode") === "navigate" && ["document", "empty"].includes(req.headers.get("Sec-Fetch-Dest") || "");
-  if ((originHeader !== null && originHeader !== url.origin) || (!entry && site !== null && !["same-origin", "none"].includes(site))) return fail("cross-site", 403);
   const mutation = req.method === "POST" || req.method === "PUT";
-  if (mutation && originHeader !== url.origin) return fail("cross-site", 403);
-  if (req.method !== "GET" && req.method !== "HEAD" && !mutation) return fail("method-not-allowed", 405);
-  if (url.pathname === "/write") return secure(redirect("/write/" + url.search), undefined, "private, no-store");
-  if (/%|\\|\/\/|(?:^|\/)\.\.?($|\/)/.test(url.pathname)) return fail("not-found", 404);
-  const api = url.pathname.startsWith("/write/api/") ? url.pathname.slice("/write/api/".length) : "";
-  const staticFile = Object.hasOwn(STATIC, url.pathname);
-  const allowed = req.method === "GET" ? staticFile || READ.has(api)
-    : req.method === "HEAD" ? staticFile
-    : req.method === "POST" ? WRITE.has(api) : api === "canvas";
-  if (!allowed) return fail("not-found", 404);
-  if (staticFile) return writerAsset(req, env, url, principal);
+  const api = url.pathname.startsWith(WRITER_API) ? url.pathname.slice(WRITER_API.length) : "";
+  if (!chatKey) {
+    const site = req.headers.get("Sec-Fetch-Site");
+    // A signed-in founder may follow an external navigation into the shell.
+    // Controlled Chrome navigations report destination empty. Frame-ancestors
+    // blocks embedding; API calls and mutations still require the site's page.
+    const entry = req.method === "GET" && ["/write", "/write/"].includes(url.pathname)
+      && originHeader === null && ["cross-site", "same-site"].includes(site || "")
+      && req.headers.get("Sec-Fetch-Mode") === "navigate" && ["document", "empty"].includes(req.headers.get("Sec-Fetch-Dest") || "");
+    if ((originHeader !== null && originHeader !== url.origin) || (!entry && site !== null && !["same-origin", "none"].includes(site))) return fail("cross-site", 403);
+    if (mutation && originHeader !== url.origin) return fail("cross-site", 403);
+    if (req.method !== "GET" && req.method !== "HEAD" && !mutation) return fail("method-not-allowed", 405);
+    if (url.pathname === "/write") return secure(redirect("/write/" + url.search), undefined, "private, no-store");
+    if (/%|\\|\/\/|(?:^|\/)\.\.?($|\/)/.test(url.pathname)) return fail("not-found", 404);
+    const staticFile = Object.hasOwn(STATIC, url.pathname);
+    const allowed = req.method === "GET" ? staticFile || READ.has(api)
+      : req.method === "HEAD" ? staticFile
+      : req.method === "POST" ? WRITE.has(api) : api === "canvas";
+    if (!allowed) return fail("not-found", 404);
+    if (staticFile) return writerAsset(req, env, url, principal);
+  }
+  const flightOnline = req.method === "GET" && req.headers.get("X-Descant-Flight-Online") === "1";
   if (!env.WRITER_ORIGIN || !/^[0-9a-f]{64}$/.test(env.SHARE_TOKEN_SHA256)) return fail("writer-not-configured", 503);
   let origin: URL;
   try { origin = new URL(env.WRITER_ORIGIN); } catch { return fail("writer-not-configured", 503); }
@@ -240,7 +257,7 @@ async function writerResponse(req: Request, env: Env, url: URL, principal: strin
   // live admission still goes to the origin, which compares asset generations. X-Descant-Identity
   // tells the page's service worker that the origin was not asked, so this answer never lifts a
   // denial the origin gave or renews the device's offline grant (writer-sw.js).
-  if (req.method === "GET" && api === "whoami" && req.headers.get("X-Descant-Flight-Online") !== "1") {
+  if (req.method === "GET" && api === "whoami" && (chatKey || !flightOnline)) {
     return secure(json({ role: "founder", id: "founder:" + principal, who: principal, publicWriter: true, ...(passwordsOn(env) ? {} : { passwords: false }) }, 200, { "X-Descant-Account": "founder:" + principal, "X-Descant-Identity": "edge" }), undefined, "private, no-store");
   }
   if (mutation && req.headers.get("Content-Type")?.split(";")[0].trim() !== "application/json") return fail("json-only", 415);
@@ -254,9 +271,9 @@ async function writerResponse(req: Request, env: Env, url: URL, principal: strin
   // The origin's whoami, and the offline copy's, then say Password is off as this one does.
   if (!passwordsOn(env)) headers.set("X-Descant-Passwords", "off");
   if (mutation) headers.set("Content-Type", "application/json");
-  if (req.method === "GET" && req.headers.get("X-Descant-Flight-Online") === "1") headers.set("X-Descant-Flight-Online", "1");
-  // Preserve a proved browser Origin; never fabricate one for a cross-site caller.
-  if (originHeader) headers.set("Origin", originHeader);
+  if (flightOnline) headers.set("X-Descant-Flight-Online", "1");
+  if (chatKey && mutation) headers.set("Origin", publicOrigin);
+  else if (originHeader) headers.set("Origin", originHeader);
   const upstream = new URL(url.pathname + url.search, origin);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

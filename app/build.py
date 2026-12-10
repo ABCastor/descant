@@ -497,8 +497,8 @@ def write_manifest(name):
         MANIFEST.write_text(text, "utf-8")
 
 
-def with_engine_extras(shell, reviewer=False):
-    """Each of ENGINE_BEFORE_APP as a script tag right before app.js's, unless listed."""
+def with_engine_extras(shell, reviewer=False, skip=()):
+    """Each of ENGINE_BEFORE_APP as a script tag right before app.js's, unless listed or skipped."""
     if reviewer:
         # Readers cannot open Changes. Its founder-only demonstration is not a
         # reader asset, and must not leak into the public shell.
@@ -508,7 +508,8 @@ def with_engine_extras(shell, reviewer=False):
         shell = re.sub(r'<link\b[^>]*\bhref=["\'][^"\']*/engine/versions\.css["\'][^>]*>\s*', '', shell, flags=re.I)
     def add(m):
         tags = "".join('<script src="%sengine/%s"></script>\n' % (m.group(1), name)
-                       for name in ENGINE_BEFORE_APP if "engine/" + name not in shell and not (reviewer and name == "offline.js"))
+                       for name in ENGINE_BEFORE_APP if "engine/" + name not in shell and not (reviewer and name == "offline.js")
+                       and name not in skip)
         return tags + m.group(0)
     shell = APP_SCRIPT_RE.sub(add, shell, count=1)
     if "engine/export.js" not in shell:
@@ -517,9 +518,9 @@ def with_engine_extras(shell, reviewer=False):
     return shell
 
 
-def inline(shell, base, world, data, reviewer=False):
+def inline(shell, base, world, data, reviewer=False, skip=()):
     missing = []
-    shell = with_engine_extras(shell, reviewer=reviewer)
+    shell = with_engine_extras(shell, reviewer=reviewer, skip=skip)
 
     def do_link(m):
         found = HREF_RE.search(m.group(0))
@@ -934,6 +935,94 @@ def build_public_writer(out_dir, edge_out=None):
     return out_dir / "index.html"
 
 
+# ------------------------------------------------------------------- in the chat
+# The Descant editor as an MCP App view (design/app/inchat): the typewell world and the engine as they are, in one
+# file a chat shows in a sandboxed frame. It loads nothing from the network: no Google Fonts (the faces travel as bytes
+# and the view registers them), no icons or manifest, no service worker. Its one request is the draft's door, the
+# server's own origin, which the server declares to the chat (connectDomains). The engine's scripts are inlined with a type
+# the browser does not run, so the view's bridge (inchat/view/bridge.js) runs them once the chat has handed it the
+# draft; the official MCP Apps client (@modelcontextprotocol/ext-apps) comes from inchat/node_modules.
+
+INCHAT_DIR = APP_DIR / "inchat"
+INCHAT_OUT = INCHAT_DIR / "build" / "view.html"
+INCHAT_APPS = INCHAT_DIR / "node_modules" / "@modelcontextprotocol" / "ext-apps" / "dist" / "src" / "app-with-deps.js"
+# What a chat has no use for: the tour, review tooling, publishing, sharing, other articles and their history.
+INCHAT_SKIP = ("walkthrough.js", "island.js", "review.js", "canvas.js", "import.js", "offline.js", "publication.js",
+               "publish-state.js", "share.js", "agent-tray.js", "mentions.js", "links.js", "drafts.js", "changes.js",
+               "search.js", "files.js", "checking.js", "goals.js")
+INCHAT_FACES = (("Newsreader", "newsreader.woff2", "400 600", "normal"),
+                ("Source Serif 4", "sourceserif4.woff2", "200 900", "normal"),
+                ("Source Serif 4", "sourceserif4-italic.woff2", "200 900", "italic"),
+                ("Martian Mono", "martianmono.woff2", "100 800", "normal"))
+INCHAT_ENGINE_TYPE = "text/x-descant-engine"
+
+
+def inchat_data():
+    data = public_reviewer_data(PUBLIC_WORLD)
+    data["piece"] = {"title": "Descant", "folder": "inchat/draft", "files": ["article.md"], "fileEntries": []}
+    data["versions"][0]["markdown"] = "# Descant\n\nOpening the draft.\n"
+    data["people"] = PEOPLE
+    data["inchat"] = True
+    return data
+
+
+def module_globals(js, name):
+    """An ES module bundle with one closing export{...} as a plain script that sets globalThis[name]."""
+    found = list(re.finditer(r"export\{([^}]*)\};?", js))
+    if len(found) != 1 or re.search(r"(^|[;}])\s*import[\s{*]", js):
+        raise SystemExit("the MCP Apps client bundle is not the single-export bundle this build expects")
+    pairs = [p.strip().split(" as ") for p in found[0].group(1).split(",") if p.strip()]
+    names = ",".join("%s:%s" % (p[-1].strip(), p[0].strip()) for p in pairs)
+    m = found[0]
+    return js[:m.start()] + "globalThis.%s={%s};" % (name, names) + js[m.end():]
+
+
+def build_inchat(out_path):
+    if not INCHAT_APPS.is_file():
+        raise SystemExit("the in-chat view needs the MCP Apps client: run `npm install` in design/app/inchat first")
+    world_dir = WORLDS / PUBLIC_WORLD
+    shell = (world_dir / "shell.html").read_text("utf-8")
+    skipped = "|".join(re.escape(n) for n in INCHAT_SKIP)
+    shell = re.sub(r'<script src="[^"]*/engine/(?:%s)"></script>\n?' % skipped, "", shell)
+    html, missing = inline(shell, world_dir, PUBLIC_WORLD, inchat_data(), skip=INCHAT_SKIP)
+    if missing:
+        raise SystemExit("the in-chat view could not inline: %s" % ", ".join(missing))
+    html = re.sub(r'<link\b[^>]*\bhref=["\x27]https://fonts\.(?:googleapis|gstatic)\.com[^>]*>\n?', "", html)
+    html = re.sub(r'<link rel="(?:icon|apple-touch-icon|manifest)"[^>]*>\n?', "", html)
+    html = re.sub(r'<meta name="theme-color"[^>]*>\n?', "", html)
+    html = re.sub(r'@font-face\s*\{[^}]*url\(["\x27]?\.\./fonts/[^)]*\)[^}]*\}', "", html)
+    html = html.replace(' autofocus ', ' ')            # the search box, which a chat has no use for
+    marks = {theme: "data:image/svg+xml;base64," + base64.b64encode((APP_DIR / "logos/2" / ("mark-" + theme + ".svg")).read_bytes()).decode("ascii")
+             for theme in ("light", "dark")}
+    before = html
+    html = html.replace("base + 'mark-' + theme + '.svg'", "%s[theme]" % json.dumps(marks))
+    if html == before:
+        raise SystemExit("signature.js no longer paints the mark the way the in-chat build replaces")
+    # The page is never its own server, whatever origin the chat gives its frame: the engine asks no /api route.
+    html = html.replace("global.location && global.location.protocol", "'inchat:'")
+    # Everything after the data block waits for the bridge; the early theme in <head> still runs at once.
+    at = DATA_RE.search(html).end()
+    head, tail = html[:at], html[at:]
+    tail = re.sub(r"<script>", '<script type="%s">' % INCHAT_ENGINE_TYPE, tail)
+    view = INCHAT_DIR / "view"
+    fonts = {name: base64.b64encode((APP_DIR / "fonts" / name).read_bytes()).decode("ascii") for _, name, _, _ in INCHAT_FACES}
+    faces = [{"family": f, "file": n, "weight": w, "style": s} for f, n, w, s in INCHAT_FACES]
+    extra = (
+        '<style id="inchat-style">\n%s\n</style>\n' % strip_css_comments((view / "inchat.css").read_text("utf-8")) +
+        '<script id="inchat-fonts" type="application/json">%s</script>\n' % json.dumps({"faces": faces, "bytes": fonts}) +
+        '<script type="%s">\n%s\n</script>\n' % (INCHAT_ENGINE_TYPE, strip_js_comments((view / "suggestions.js").read_text("utf-8"))) +
+        '<script type="module">\n%s\n</script>\n' % module_globals(INCHAT_APPS.read_text("utf-8"), "DescantMcpApps").replace("</script", "<\\/script") +
+        '<script type="module">\n%s\n</script>\n' % strip_js_comments((view / "bridge.js").read_text("utf-8"))
+    )
+    tail = tail.replace("</body>", extra + "</body>", 1)
+    html = (head + tail).rstrip("\n") + "\n"
+    out_path = Path(out_path).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(html, "utf-8")
+    print("  in-chat view %s  %.1f KB, self-contained" % (out_path, len(html.encode("utf-8")) / 1024))
+    return out_path
+
+
 def main():
     ap = argparse.ArgumentParser(
         prog="build.py",
@@ -946,7 +1035,13 @@ def main():
                           "inside it, to DIR/app.html (default %s)" % PUBLIC_OUT.relative_to(APP_DIR)))
     ap.add_argument("--public-writer", metavar="DIR", nargs="?", const=str(APP_DIR / "public-writer"),
                     help="write the authenticated /write/ shell without article text")
+    ap.add_argument("--inchat", metavar="FILE", nargs="?", const=str(INCHAT_OUT),
+                    help="write the Descant editor as one MCP App view for chats (default %s)" % INCHAT_OUT.relative_to(INCHAT_DIR.parent))
     args = ap.parse_args()
+
+    if args.inchat:
+        build_inchat(args.inchat)
+        return 0
 
     if args.public_reviewer:
         build_public_reviewer(args.public_reviewer)

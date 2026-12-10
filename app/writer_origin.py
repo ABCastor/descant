@@ -28,7 +28,7 @@ POST_ROUTES = {
     "/api/comments": "api_comments_write", "/api/comments/action": "api_comment_action",
     "/api/mentions/read": "api_mentions_read", "/api/files/mkdir": "api_files_mkdir",
     "/api/files/upload": "api_files_upload", "/api/files/move": "api_files_move",
-    "/api/files/order": "api_files_order", "/api/agent/batch": "api_agent_batch",
+    "/api/files/order": "api_files_order", "/api/agent/batch": "api_agent_batch", "/api/agent/version": "api_agent_version",
     "/api/share/article": "api_share_article", "/api/pieces/new": "api_pieces_new",
     "/api/import": "api_import", "/api/publish/start": "api_publish_start",
 }
@@ -268,6 +268,12 @@ def handler_for(app):
                     # In /write a saved @agent tag is itself the request. Older
                     # shells send manual delivery even though their tray was hidden.
                     body.pop("agent_delivery", None)
+                if route == "/api/agent/version":
+                    # The origin signs the founder; the agent handler has its own strict payload.
+                    if body.get("principal") != self._writer_principal:
+                        return self.reply(403, {"error": "principal-mismatch"})
+                    body.pop("who")
+                if route in ("/api/comments", "/api/agent/version"):
                     raw = json.dumps(body).encode("utf-8")
                     self.headers.replace_header("Content-Length", str(len(raw)))
                 self.rfile = io.BytesIO(raw)

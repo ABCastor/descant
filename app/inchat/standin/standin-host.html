@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stand-in chat · Descant</title>
+<!-- A stand-in for a chat that shows MCP Apps: each tool answer with a view becomes a card holding the real Descant
+     view in a sandboxed frame (no same-origin), spoken to over postMessage JSON-RPC. The view's own tool calls go
+     to this server's /mcp; "Offline" refuses them, as a chat that lost the server would. window.rpcLog records
+     every message both ways; window.assistant.call(name, args) is the assistant's turn. Not Claude, not ChatGPT. -->
+<style>
+  :root { color-scheme: light dark; --bg: #faf9f7; --fg: #1f1e1c; --muted: #6b6760; --line: #e3e0da; --card: #fff; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #1b1b1a; --fg: #eceae6; --muted: #a29e97; --line: #34332f; --card: #232321; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px 16px 120px; }
+  .turn { margin: 14px 0; }
+  .who { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .bubble { white-space: pre-wrap; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; }
+  .tool { font: 12px/1.4 ui-monospace, monospace; color: var(--muted); }
+  iframe.view { display: block; width: 100%; height: 160px; border: 0; border-radius: 12px; background: transparent; margin-top: 8px; }
+  body.fullscreen iframe.view.full { position: fixed; inset: 0; width: 100vw; height: 100vh !important; border-radius: 0; z-index: 10; margin: 0; }
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; justify-content: center; padding: 10px; background: var(--bg); border-top: 1px solid var(--line); font-size: 13px; }
+  #bar label { display: flex; gap: 6px; align-items: center; }
+  #context { max-width: 760px; margin: 0 auto 8px; font-size: 12px; color: var(--muted); white-space: pre-wrap; }
+</style></head>
+<body>
+<main id="chat"><p class="tool">Stand-in chat. The assistant's turns are driven by window.assistant.call(); the cards are the real Descant view.</p></main>
+<div id="bar"><label><input type="checkbox" id="offline"> Server unreachable</label><label><input type="checkbox" id="session-stopped"> Chat session stopped</label><span id="ctx-note" class="tool"></span></div>
+<script>
+const MCP = "/mcp";
+const chat = document.getElementById("chat");
+window.rpcLog = [];
+window.modelContext = null;
+let rpcId = 0;
+const offline = () => document.getElementById("offline").checked;
+// T3 Code releases an idle provider session after about two minutes; a card's tool calls then fail until the next
+// turn wakes it. The server itself is still up: only the chat's path to it is gone.
+const sessionStopped = () => document.getElementById("session-stopped").checked;
+const log = (dir, frame, msg) => window.rpcLog.push({ t: Date.now(), dir, frame, msg: JSON.parse(JSON.stringify(msg)) });
+
+async function rpc(method, params) {
+  const body = { jsonrpc: "2.0", id: ++rpcId, method, params };
+  log("host->server", null, body);
+  const r = await fetch(MCP, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" }, body: JSON.stringify(body) });
+  let t = await r.text();
+  if (!t.trim().startsWith("{")) t = t.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).pop();
+  const d = JSON.parse(t);
+  log("server->host", null, d);
+  if (d.error) throw new Error(d.error.message);
+  return d.result;
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function say(who, text, cls) {
+  const t = document.createElement("div");
+  t.className = "turn";
+  t.innerHTML = `<div class="who">${esc(who)}</div><div class="${cls || "bubble"}">${esc(text)}</div>`;
+  chat.appendChild(t);
+  return t;
+}
+
+const frames = [];
+let toolsList = null;
+let viewHtml = null;
+// The view's Content-Security-Policy, made from the resource's _meta.ui.csp as T3 Code makes it (and as the MCP Apps
+// spec asks): no network at all unless the view declared the origins it talks to.
+function cspFor(csp) {
+  const resources = ((csp && csp.resourceDomains) || []).join(" ");
+  const list = (d, fallback) => (!d || !d.length ? fallback : d.join(" "));
+  return ["default-src 'none'", `script-src 'unsafe-inline' ${resources}`.trim(), `style-src 'unsafe-inline' ${resources}`.trim(),
+    `img-src data: blob: ${resources}`.trim(), `font-src data: ${resources}`.trim(), `media-src data: blob: ${resources}`.trim(),
+    `connect-src ${list(csp && csp.connectDomains, "'none'")}`, "frame-src blob:", "object-src 'none'", "base-uri 'none'", "form-action 'none'"].join("; ");
+}
+function withCsp(html, csp) {
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${esc(cspFor(csp))}">`;
+  const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html);
+  return doctype ? doctype[0] + meta + html.slice(doctype[0].length) : "<!doctype html>" + meta + html;
+}
+function mountView(turn, input, result) {
+  const iframe = document.createElement("iframe");
+  iframe.className = "view";
+  // ?storage=1 gives the frame an origin, and so a storage, as Claude's own sandbox domain does.
+  iframe.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox" + (new URLSearchParams(location.search).get("storage") ? " allow-same-origin" : ""));
+  iframe.title = "Descant editor";
+  const n = frames.length + 1;
+  frames.push(iframe);
+  iframe.dataset.n = String(n);
+  const post = (m) => { log("host->view", n, m); iframe.contentWindow.postMessage(m, "*"); };
+  const reply = (id, result) => post({ jsonrpc: "2.0", id, result });
+  const fail = (id, message) => post({ jsonrpc: "2.0", id, error: { code: -32000, message } });
+  window.addEventListener("message", async (e) => {
+    if (e.source !== iframe.contentWindow) return;
+    const m = e.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    log("view->host", n, m);
+    if (!m.method) return;
+    try {
+      if (m.method === "ui/initialize") reply(m.id, {
+        protocolVersion: "2026-01-26", hostInfo: { name: "stand-in chat", version: "1" },
+        hostCapabilities: { serverTools: {}, openLinks: {}, updateModelContext: { text: {}, structuredContent: {} }, message: { text: {} } },
+        hostContext: { theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], locale: "en-GB" },
+      });
+      else if (m.method === "ui/notifications/initialized") {
+        post({ jsonrpc: "2.0", method: "ui/notifications/tool-input", params: { arguments: input } });
+        post({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params: result });
+      } else if (m.method === "ui/notifications/size-changed") {
+        if (m.params && m.params.height) iframe.style.height = Math.min(2000, m.params.height) + "px";
+      } else if (m.method === "tools/call") {
+        if (offline()) return fail(m.id, "The chat could not reach the Descant server.");
+        if (sessionStopped()) return fail(m.id, "session-stopped: the chat's session for this server is not running.");
+        reply(m.id, await rpc("tools/call", m.params));
+      } else if (m.method === "ui/update-model-context") {
+        window.modelContext = m.params;
+        const c = [].concat(m.params.content || []);
+        document.getElementById("ctx-note").textContent = "Model now sees: " + ((c.find((x) => x.type === "text") || {}).text || "").slice(0, 120);
+        reply(m.id, {});
+      } else if (m.method === "ui/request-display-mode") {
+        const mode = m.params.mode === "fullscreen" ? "fullscreen" : "inline";
+        document.body.classList.toggle("fullscreen", mode === "fullscreen");
+        iframe.classList.toggle("full", mode === "fullscreen");
+        reply(m.id, { mode });
+        post({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { displayMode: mode } });
+      } else if (m.id !== undefined) reply(m.id, {});
+    } catch (err) { if (m.id !== undefined) fail(m.id, String(err && err.message || err)); }
+  });
+  turn.appendChild(iframe);
+  iframe.srcdoc = viewHtml;
+  return iframe;
+}
+
+window.assistant = {
+  /** The assistant calls a tool, as a model would; a tool with a view gets a card. */
+  async call(name, args) {
+    if (!toolsList) toolsList = (await rpc("tools/list", {})).tools;
+    if (!viewHtml) { const c = (await rpc("resources/read", { uri: "ui://descant/editor" })).contents[0]; viewHtml = withCsp(c.text, c._meta && c._meta.ui && c._meta.ui.csp); }
+    const tool = toolsList.find((t) => t.name === name);
+    const turn = say("Assistant", "", "tool");
+    turn.querySelector(".tool").textContent = `called ${name} ${JSON.stringify(args).slice(0, 140)}`;
+    const result = await rpc("tools/call", { name, arguments: args });
+    const text = (result.content || []).map((c) => c.text).join("\n");
+    const reply = document.createElement("div");
+    reply.className = "bubble";
+    reply.textContent = text.length > 600 ? text.slice(0, 600) + "…" : text;
+    turn.appendChild(reply);
+    const uri = tool && tool._meta && tool._meta.ui && tool._meta.ui.resourceUri;
+    if (uri && !result.isError) mountView(turn, args, result);
+    turn.scrollIntoView({ block: "end" });
+    return result;
+  },
+  frames,
+  say,
+  /** The chat reloads a card: the same document again, fed the same (now old) tool result. */
+  reload(n) { const f = frames[n]; f.srcdoc = ""; setTimeout(() => { f.srcdoc = viewHtml; }, 50); },
+};
+</script>
+</body></html>

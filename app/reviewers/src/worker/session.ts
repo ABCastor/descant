@@ -84,9 +84,9 @@ export function readCookie(header: string | null, name: string): string | undefi
   return undefined;
 }
 
-/** A fresh one-time token (goes in the link) and its hash (goes in the database). 32 random bytes. */
-export async function newToken(): Promise<{ token: string; hash: string }> {
-  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+/** An opaque token from 32 random bytes and the hash used to store it. */
+export async function newToken(prefix = ""): Promise<{ token: string; hash: string }> {
+  const token = prefix + b64url(crypto.getRandomValues(new Uint8Array(32)));
   return { token, hash: await sha256Hex(token) };
 }
 

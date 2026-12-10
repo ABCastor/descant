@@ -1,0 +1,21 @@
+// Descant's chat server on your own Cloudflare account (Workers Free plan: no card).
+// The Deploy to Cloudflare button reads this file: it asks for the secrets in .dev.vars.example and the values below.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "descant",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // The editor the chat shows, and the fonts and stylesheet of the server's own pages. They hold no words.
+  "assets": { "directory": "./assets", "binding": "ASSETS" },
+  // One desk per server: every change takes its turn there, as on one computer. It stores nothing itself.
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "DescantDesk" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DescantDesk"] }],
+  "vars": {
+    // owner/name of the GitHub repository your writing lives in. An empty repository is fine.
+    "DESCANT_GITHUB_REPO": "",
+    "DESCANT_WRITER_NAME": "Writer",
+    "DESCANT_WRITER_EMAIL": "writer@example.invalid"
+  },
+  "observability": { "enabled": false }
+}

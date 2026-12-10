@@ -4,9 +4,10 @@
 // grant (rules.ts mayShare); taking access away is open to either founder.
 
 import { RESET_HOURS } from "./auth.ts";
-import { passwordsOn, signOutEverywhere } from "./founder-password.ts";
+import { createChatKey, listChatKeys, revokeChatKey } from "./founder-keys.ts";
+import { passwordsOn, recentFounderProof, signOutEverywhere } from "./founder-password.ts";
 import { emailProblem, foldEmail, labelProblem, isTestArticle, mayShare } from "./rules.ts";
-import { FOUNDER_COOKIE, cookie, newToken, randomId } from "./session.ts";
+import { FOUNDER_COOKIE, cookie, newToken, randomId, type FounderSession } from "./session.ts";
 import { allArticles, founders, inviteState, type Article, type Env } from "./store.ts";
 import { day, esc, message, page, redirect } from "./web.ts";
 
@@ -16,15 +17,16 @@ const MAX_DAYS = 60;
 
 interface Shown { kind: "link" | "reset"; url: string; who: string }
 
-export async function adminRoute(req: Request, env: Env, url: URL, founder: string): Promise<Response> {
+export async function adminRoute(req: Request, env: Env, url: URL, session: FounderSession): Promise<Response> {
+  const founder = session.subject;
   const path = url.pathname.replace(/\/+$/, "") || "/";
   const post = req.method === "POST";
-  if (path === "/admin" && !post) return dashboard(env, founder);
+  if (path === "/admin" && !post) return dashboard(env, session);
   if (!post) return message("Not found", "There is nothing at this address.", 404);
   if (path === "/admin/signout") return redirect("/", [cookie(FOUNDER_COOKIE, "", 0)]);
   if (path === "/admin/signout-everywhere") {
     await signOutEverywhere(env, founder);
-    const out = message("Signed out everywhere", "Every writing session, on every device, is signed out, this one too. Sign in again with an email code.", 200, '<p><a href="/signin?write=1">Sign in to write</a></p>');
+    const out = message("Signed out everywhere", "Your writing sessions and chat keys have ended. Sign in again with an email code.", 200, '<p><a href="/signin?write=1">Sign in to write</a></p>');
     out.headers.append("Set-Cookie", cookie(FOUNDER_COOKIE, "", 0));
     return out;
   }
@@ -36,6 +38,29 @@ export async function adminRoute(req: Request, env: Env, url: URL, founder: stri
   const db = env.DB;
   const now = new Date();
 
+  if (path === "/admin/chat-keys") {
+    if (!recentFounderProof(session)) {
+      return message("Confirm it is you", "Confirm your sign-in, then return to People and sharing to make a chat key within 10 minutes.", 401,
+        `${passwordsOn(env) ? '<p><a href="/admin/password">Confirm with your password</a></p>' : ''}
+<p><a href="/signin?write=1">Confirm with an email code</a></p>`);
+    }
+    const label = field("label").replace(/\s+/g, " ").trim();
+    const problem = label ? labelProblem(label) : "Give the key a label, such as the name of the app using it.";
+    if (problem) return dashboard(env, session, undefined, [problem], 400);
+    const key = await createChatKey(env, session, label);
+    if (!key) return message("Sign in again", "Your writing account changed while the key was being made.", 409, '<p><a href="/signin?write=1">Sign in to write</a></p>');
+    return page("New chat key · Descant", `<h1>New chat key</h1>
+<p>Copy this key into your local chat connector’s settings now, while it is visible.</p>
+<p><input class="copy" readonly value="${esc(key)}" aria-label="Chat key"></p>
+<p><a href="/admin#chat-keys">Back to chat keys</a></p>`);
+  }
+
+  const chatKey = /^\/admin\/chat-keys\/([a-f0-9]{64})\/revoke$/.exec(path);
+  if (chatKey) {
+    await revokeChatKey(env, session, chatKey[1]);
+    return redirect("/admin#chat-keys");
+  }
+
   if (path === "/admin/links") {
     const label = field("label", 120).replace(/\s+/g, " ").trim();
     const email = foldEmail(field("email", 254));
@@ -43,8 +68,8 @@ export async function adminRoute(req: Request, env: Env, url: URL, founder: stri
     const uses = Number(field("uses", 4) || "1");
     const days = Number(field("days", 4) || String(INVITE_DAYS));
     const made = await makeInvitation(env, url, founder, label, email, wanted, uses, days);
-    if ('problems' in made) return dashboard(env, founder, undefined, made.problems, 400);
-    return dashboard(env, founder, { kind: "link", url: made.url, who: label });
+    if ('problems' in made) return dashboard(env, session, undefined, made.problems, 400);
+    return dashboard(env, session, { kind: "link", url: made.url, who: label });
   }
 
   const link = /^\/admin\/links\/(i[0-9a-f]{24})\/revoke$/.exec(path);
@@ -77,7 +102,7 @@ export async function adminRoute(req: Request, env: Env, url: URL, founder: stri
       db.prepare("INSERT INTO onetime (tokenHash, kind, subject, createdBy, createdAt, expiresAt) VALUES (?, 'reset', ?, ?, ?, ?)")
         .bind(hash, id, founder, now.toISOString(), new Date(now.getTime() + RESET_HOURS * 3_600_000).toISOString()),
     ]);
-    return dashboard(env, founder, { kind: "reset", url: `${origin(env, url)}/reset/${token}`, who: who.name });
+    return dashboard(env, session, { kind: "reset", url: `${origin(env, url)}/reset/${token}`, who: who.name });
   }
   return message("Not found", "There is nothing at this address.", 404);
 }
@@ -106,16 +131,18 @@ export async function makeInvitation(env: Env, url: URL, founder: string, label:
   return {url: `${origin(env, url)}/join/${token}`};
 }
 
-async function dashboard(env: Env, founder: string, shown?: Shown, problems: string[] = [], status = 200): Promise<Response> {
+async function dashboard(env: Env, session: FounderSession, shown?: Shown, problems: string[] = [], status = 200): Promise<Response> {
+  const founder = session.subject;
   const db = env.DB;
   const now = new Date();
-  const [articles, team, people, grants, invites, inviteArticles] = await Promise.all([
+  const [articles, team, people, grants, invites, inviteArticles, chatKeys] = await Promise.all([
     allArticles(db),
     founders(db),
     db.prepare("SELECT id, name, email, createdAt, lastSeenAt FROM people ORDER BY createdAt").all<{ id: string; name: string; email: string; createdAt: string; lastSeenAt: string | null }>(),
     db.prepare("SELECT personId, path FROM grants ORDER BY path").all<{ personId: string; path: string }>(),
     db.prepare("SELECT id, label, createdBy, createdAt, expiresAt, usesLeft, revokedAt FROM invites ORDER BY createdAt DESC").all<{ id: string; label: string; createdBy: string; createdAt: string; expiresAt: string; usesLeft: number; revokedAt: string | null }>(),
     db.prepare("SELECT inviteId, path FROM invite_articles").all<{ inviteId: string; path: string }>(),
+    listChatKeys(env, session),
   ]);
   const titleOf = new Map(articles.map((a) => [a.path, a.title]));
   const title = (p: string) => esc(titleOf.get(p) ?? p);
@@ -145,6 +172,13 @@ async function dashboard(env: Env, founder: string, shown?: Shown, problems: str
 </tr>`;
   }).join("");
 
+  const chatKeyRows = chatKeys.map(key => `<tr>
+<td>${esc(key.label)}</td>
+<td><time datetime="${esc(key.createdAt)}">${esc(day(key.createdAt))}</time></td>
+<td>${key.lastUsedAt ? `<time datetime="${esc(key.lastUsedAt)}">${esc(key.lastUsedAt.slice(0, 16).replace("T", " "))} UTC</time>` : "Never"}</td>
+<td><form method="post" action="/admin/chat-keys/${esc(key.hash)}/revoke" class="inline"><button type="submit" class="small danger" aria-label="Revoke ${esc(key.label)}">Revoke</button></form></td>
+</tr>`).join("");
+
   const linkRows = invites.results.map((i) => {
     const st = inviteState(i, now);
     const paths = inviteArticles.results.filter((x) => x.inviteId === i.id).map((x) => title(x.path)).join(", ");
@@ -167,7 +201,7 @@ async function dashboard(env: Env, founder: string, shown?: Shown, problems: str
 
   return page("People and sharing · Descant", `<div class="bar"><h1>People and sharing</h1>
 ${passwordsOn(env) ? '<a href="/admin/password">Password</a>\n' : ''}<form method="post" action="/admin/signout" class="inline"><span class="quiet">${esc(me)}</span> <button type="submit" class="small">Sign out</button></form>
-<form method="post" action="/admin/signout-everywhere" class="inline"><button type="submit" class="small" title="Ends your writing sessions on every device, this one too">Sign out everywhere</button></form></div>
+<form method="post" action="/admin/signout-everywhere" class="inline"><button type="submit" class="small" title="Ends your writing sessions and chat keys">Sign out everywhere</button></form></div>
 ${shownBlock}${problemBlock}
 <section id="people">
 <h2>People</h2>
@@ -188,6 +222,14 @@ ${choices}
 <div class="row"><label>Uses <input type="number" name="uses" value="1" min="1" max="${MAX_USES}"></label>
 <label>Days <input type="number" name="days" value="${INVITE_DAYS}" min="1" max="${MAX_DAYS}"></label></div>
 <button type="submit">Make the link</button>
+</form>
+</section>
+<section id="chat-keys">
+<h2>Chat keys</h2>
+${chatKeys.length ? `<div class="wide"><table><thead><tr><th>Label</th><th>Made</th><th>Last used</th><th></th></tr></thead><tbody>${chatKeyRows}</tbody></table></div>` : '<p class="quiet">You have no chat keys.</p>'}
+<form method="post" action="/admin/chat-keys" class="stack make">
+<label>Label <input name="label" required maxlength="60"></label>
+<button type="submit">New key</button>
 </form>
 </section>
 <section id="articles">

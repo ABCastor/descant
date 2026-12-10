@@ -12,15 +12,26 @@ const identitySql = `SELECT f.key,f.emailSha256,c.generation,c.secret,c.emailSha
 async function identity(env: Env, subject: string): Promise<Identity | null> {
   return env.DB.prepare(identitySql + ' WHERE f.key=? AND (SELECT COUNT(*) FROM founders WHERE emailSha256=f.emailSha256)=1').bind(subject).first<Identity>();
 }
+/** Current, unambiguous identity for both kinds of writer credential. */
+export async function liveFounder(env: Env, subject: string): Promise<Identity | undefined> {
+  if (!isWriter(env, subject)) return undefined;
+  const live = await identity(env, subject);
+  return live && /^[a-f0-9]{64}$/.test(live.emailSha256) ? live : undefined;
+}
+
+export function recentFounderProof(session: FounderSession, now = Date.now()): boolean {
+  return session.authenticatedAt > 0 && now - session.authenticatedAt < RECENT_MS;
+}
+
 /** Legacy f1 remains valid for its original 12h, until credentials are changed. */
 export async function authenticatedFounder(req: Request, env: Env, now = Date.now()): Promise<FounderSession | undefined> {
   const value = readCookie(req.headers.get('Cookie'), FOUNDER_COOKIE);
   const modern = await verifyFounderSession(env.SESSION_SECRET, value, now);
   const legacy = modern ? undefined : await verifySession(env.SESSION_SECRET, 'f1', value, now);
   const subject = modern?.subject ?? legacy?.subject;
-  if (!subject || !isWriter(env, subject)) return undefined;
-  const live = await identity(env, subject);
-  if (!live || !/^[a-f0-9]{64}$/.test(live.emailSha256)) return undefined;
+  if (!subject) return undefined;
+  const live = await liveFounder(env, subject);
+  if (!live) return undefined;
   if (modern) return modern.emailSha256 === live.emailSha256 && modern.generation === (live.generation ?? 'none') ? modern : undefined;
   if (!legacy || live.generation || legacy.expires > now + FOUNDER_HOURS * 3600000) return undefined;
   return { subject, emailSha256: live.emailSha256, generation: 'none', authenticatedAt: 0, signedInAt: legacy.expires - FOUNDER_HOURS * 3600000, expires: legacy.expires };
@@ -28,15 +39,15 @@ export async function authenticatedFounder(req: Request, env: Env, now = Date.no
 /** Inbox/password proof is recent. A private bridge link authenticates access, not a password change;
  * one made from a writing session passes that session's signedInAt, so the year runs on. */
 export async function founderSessionCookie(env: Env, subject: string, recentlyVerified = false, expectedGeneration?: string, expectedEmail?: string, signedInAt?: number): Promise<string | undefined> {
-  const live = await identity(env, subject);
-  if (!live || !isWriter(env, subject) || !/^[a-f0-9]{64}$/.test(live.emailSha256)) return undefined;
+  const live = await liveFounder(env, subject);
+  if (!live) return undefined;
   if (expectedGeneration !== undefined && (live.generation ?? 'none') !== expectedGeneration) return undefined;
   if (expectedEmail !== undefined && live.emailSha256 !== expectedEmail) return undefined;
   const now = Date.now(), from = signedInAt ?? now;
   return cookie(FOUNDER_COOKIE, await signFounderSession(env.SESSION_SECRET, subject, live.emailSha256, live.generation ?? 'none', recentlyVerified ? now : 0, now, from), founderMaxAge(from, now));
 }
 /**
- * Ends every writing session of this founder, on every device, with no password: sessions,
+ * Ends every writing session of this founder, on every device, with no password: sessions, chat keys,
  * unused email codes and unused dashboard links all name the credential generation, so a
  * new one refuses them all. A password, if set, is kept.
  */
@@ -96,7 +107,7 @@ ${hasPassword ? `<form method="post" action="/admin/password" class="stack"><inp
 <p><a href="/signin?write=1">Confirm with an email code</a></p>` : `<form method="post" action="/admin/password" class="stack">
 <input type="hidden" name="action" value="save">
 <label>New password <input type="password" name="password" autocomplete="new-password" required minlength="15" maxlength="${PASSWORD_MAX}"></label>
-<p class="quiet">Use 15–256 characters. A few unrelated words work well. Your other writing sessions will be signed out.</p>
+<p class="quiet">Use 15–256 characters. A few unrelated words work well. Changing your password ends your other writing sessions and chat keys.</p>
 <button type="submit">${hasPassword ? 'Change password' : 'Set password'}</button></form>`}
 <p><a href="/signin?write=1">Email-code sign-in stays available</a></p>`, status);
 }
@@ -108,9 +119,9 @@ export async function founderPasswordSettings(req: Request, env: Env): Promise<R
   const live = await identity(env, session.subject);
   if (!live) return message('Sign in again', 'Your writing account changed. Sign in with an email code.', 401);
   const hasPassword = !!live.secret && live.credentialEmail === session.emailSha256;
-  const recent = session.authenticatedAt > 0 && Date.now() - session.authenticatedAt < RECENT_MS;
+  const recent = recentFounderProof(session);
   if (req.method !== 'POST') {
-    if (new URL(req.url).searchParams.get('saved') === '1') return page('Password saved · Descant', '<h1>Password saved</h1><p>Your other writing sessions have been signed out. Email-code sign-in stays available.</p><p><a href="/write/">Return to writing</a></p>');
+    if (new URL(req.url).searchParams.get('saved') === '1') return page('Password saved · Descant', '<h1>Password saved</h1><p>Your other writing sessions and chat keys have ended. Email-code sign-in stays available.</p><p><a href="/write/">Return to writing</a></p>');
     return settingsPage(hasPassword, recent);
   }
   const field = await formOf(req), action = field('action', 20);

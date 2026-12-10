@@ -1,0 +1,137 @@
+/* Descant in the chat: K1-A as the app draws it, less what a chat has no use for, plus the three things a chat
+   adds: the save state of this draft, the assistant's suggestions, and full screen. Tokens only; no new colour. */
+
+/* Before the draft arrives the page shows only the paper. */
+html:not(.inchat) #frame { visibility: hidden; }
+html, body { height: 100%; }
+
+/* Not in a chat: publishing, versions, history, links, the library, search, and on the bar the More menu that holds
+   them. The phone keeps its Menu (K1-A's top row: mark, save state, Comments, Menu), holding only what a chat uses:
+   Outline, Suggestions and Keep it, then Full screen and Settings. */
+.inchat #app :is([data-panel="drafts"], [data-panel="changes"], [data-panel="links"], [data-panel="workspace"], [data-panel="files"], [data-panel="for-you"], .capsule-publish, .find, #castor-tabs, .castor-tabs-fold, #saves-rail, #changes-notice) { display: none !important; }
+.inchat #app:not([data-mode="phone"]) #more-word { display: none !important; }
+.inchat #app #more-sheet :is(#menu-publish, #menu-library, #menu-articles, #menu-goal, #castor-shortcuts) { display: none !important; }
+.inchat #castor-settings :is(#settings-tab-panels, #settings-tab-account, #settings-tab-help) { display: none !important; }
+.inchat #castor-settings label.set-row:has(#set-agent-tray) { display: none !important; }
+
+/* The save state, where the app keeps its own: first on the bar's right; on the phone, after the mark (icon and word). */
+.inchat #app .inchat-save {
+  display: inline-flex; align-items: center; gap: 6px; order: 0; min-height: 36px;
+  font: 400 13px/1 var(--font-ui); color: var(--ink-2); white-space: nowrap; text-box: trim-both cap alphabetic;
+}
+.inchat #app .inchat-save:empty { display: none; }
+.inchat #app .inchat-save::before {
+  content: ""; flex: 0 0 auto; width: 8px; height: 8px; border-radius: 999px; box-sizing: border-box;
+  border: 1.5px solid currentColor; background: transparent;
+}
+.inchat #app .inchat-save[data-state="saved"]::before {
+  width: 10px; height: 6px; border-radius: 0; border: 0; margin: -3px 2px 0;
+  border-left: 2px solid var(--between, #667D2F); border-bottom: 2px solid var(--between, #667D2F); transform: rotate(-45deg);
+}
+.inchat #app .inchat-save[data-state="saving"]::before { border-right-color: transparent; animation: inchat-turn .9s linear infinite; }
+.inchat #app .inchat-save[data-state="device"]::before { background: var(--save-amber, #A86A12); border-color: var(--save-amber, #A86A12); }
+.inchat #app .inchat-save[data-state="unsaved"] { color: var(--ink); }
+.inchat #app .inchat-save[data-state="unsaved"]::before { background: var(--ink); border-color: var(--ink); }
+.inchat #app .inchat-save[data-state="conflict"] { color: var(--ink); }
+@keyframes inchat-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .inchat #app .inchat-save[data-state="saving"]::before { animation: none; opacity: .6; } }
+
+.inchat #app[data-mode="phone"] .inchat-save { min-height: 44px; padding: 0 4px; white-space: normal; max-width: 88px; line-height: 1.15; }
+
+/* A draft with no account: "Keep it" opens the link's page (download the folder, or send it to a git home). On the bar
+   it stands where the app's Publish stands and is drawn as Publish is (capsule.css): the bar's one ink control. */
+.inchat #app #footline .inchat-keep {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; order: 0; box-sizing: border-box;
+  height: 36px; min-height: 36px; margin: 0; padding: 0 16px; border: 0; border-radius: 6px;
+  background: var(--ink); color: var(--paper); white-space: nowrap; cursor: pointer; touch-action: manipulation;
+  font: 400 14px/1 var(--font-ui); font-weight: 550; letter-spacing: 0;
+}
+.inchat #app #footline .inchat-keep .word-label { display: block; text-box: trim-both cap alphabetic; }
+.inchat #app[data-mode="tablet"] #footline .inchat-keep { height: 44px; min-height: 44px; }
+.inchat #app #footline .inchat-keep:active { background: var(--wash); color: var(--ink); transition-duration: 0s; }
+.inchat #app #footline .inchat-keep:focus-visible { outline: 2px solid var(--edge); outline-offset: 2px; }
+
+/* The chat's words take the engine's icon masks, in its stroke. */
+.inchat #app #inchat-suggestions-word { order: 3; --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 19.5h4l10-10a2.1 2.1 0 0 0-3-3l-10 10Z'/%3E%3Cpath d='M13.5 8.5l2 2M13 19.5h6.5'/%3E%3C/svg%3E"); }
+.inchat #app #inchat-menu-keep { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14'/%3E%3C/svg%3E"); }
+.inchat #app #inchat-menu-full { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'/%3E%3C/svg%3E"); }
+.inchat #app #inchat-menu-full[data-full="true"] { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5'/%3E%3C/svg%3E"); }
+
+/* The app's own save word and word count have nothing to say in a chat (this draft's save state is the chat's own):
+   empty, they would still take the bar's gaps and push Keep it off the bar's right margin. */
+.inchat #app #footline #castor-save-slot, .inchat #app #footline #castor-words:empty { display: none; }
+
+/* The Suggestions word, drawn like its neighbours on the bar and in Menu; its count as theirs. */
+.inchat #app #inchat-suggestions-word .count:empty { display: none; }
+.inchat #app #inchat-suggestions-word[hidden] { display: none !important; }
+
+/* Full screen, a 32 px icon button like the theme and Settings beside it. */
+.inchat #app #topbar.mast .inchat-fullscreen {
+  display: inline-grid; place-items: center; box-sizing: border-box; width: 32px; height: 32px; margin: 0; padding: 0;
+  border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--ink-2); cursor: pointer; touch-action: manipulation;
+}
+.inchat #app #topbar.mast .inchat-fullscreen:hover, .inchat #app #topbar.mast .inchat-fullscreen:active { background: var(--wash); color: var(--ink); }
+.inchat #app #topbar.mast .inchat-fullscreen svg { width: 18px; height: 18px; }
+
+/* The words a suggestion would change: the agent's colour under them, as an insertion is marked. */
+::highlight(inchat-suggest) {
+  background-color: color-mix(in srgb, var(--machine, #006770) 12%, transparent);
+  text-decoration: underline 2px color-mix(in srgb, var(--machine, #006770) 70%, transparent);
+  text-underline-offset: 3px;
+}
+
+/* The panel's title keeps its descenders (the engine trims the line box to the caps and hides what overflows it). */
+.inchat .panel[data-panel-id="suggestions"] .panel-title { overflow: visible; }
+
+/* A suggestion card: a comment card's surface, corners and padding. */
+.inchat-sg-panel { display: flex; flex-direction: column; gap: 8px; }
+.inchat-sg {
+  box-sizing: border-box; padding: 12px 16px; border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--surface, var(--surface-raised, #FFFDF8)); color: var(--ink); cursor: pointer;
+}
+.inchat-sg:focus-visible { outline: 2px solid var(--edge); outline-offset: 2px; }
+.inchat-sg[data-state="pending"]:hover { border-color: var(--edge); }
+.inchat-sg-head { display: flex; align-items: center; gap: 8px; min-height: 20px; font: 400 13px/1.2 var(--font-ui); color: var(--ink-2); }
+.inchat-sg-who {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; flex: none;
+  font: 600 11px/1 var(--font-ui); color: var(--machine, #006770);
+  background: color-mix(in srgb, var(--machine, #006770) 14%, var(--surface, #FFFDF8));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--machine, #006770) 40%, transparent);
+}
+:root[data-resolved="dark"] .inchat-sg-who { color: #2BB0B8; }
+.inchat-sg-by { color: var(--ink); }
+.inchat-sg-state { margin-left: auto; font-size: 12px; color: var(--ink-3); }
+.inchat-sg-change { margin: 8px 0 0; font: 400 15px/1.5 var(--font-reading); overflow-wrap: anywhere; }
+.inchat-sg-change del { color: var(--ink-3); text-decoration: line-through; text-decoration-thickness: 1px; }
+.inchat-sg-change ins { text-decoration: none; background: color-mix(in srgb, var(--machine, #006770) 16%, transparent); border-radius: 2px; padding: 0 1px; }
+.inchat-sg-note { margin: 6px 0 0; font: 400 13px/1.4 var(--font-ui); color: var(--ink-2); }
+.inchat-sg-problem { margin: 6px 0 0; font: 400 13px/1.4 var(--font-ui); color: var(--ink); }
+.inchat-sg-actions { display: flex; gap: 8px; margin-top: 10px; }
+.inchat-sg-actions .word {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 0 14px; border-radius: 999px;
+  border: 1px solid var(--rule); background: none; color: var(--ink); font: 500 13px/1 var(--font-ui); cursor: pointer; touch-action: manipulation;
+}
+.inchat-sg-actions .inchat-sg-accept { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.inchat-sg-actions .word:active { background: var(--wash); color: var(--ink); }
+.inchat-sg-actions .inchat-sg-accept:active { background: var(--ink); color: var(--paper); opacity: .85; }
+.inchat-sg-actions .word[disabled] { opacity: .6; cursor: default; }
+.inchat-sg[data-state="accepted"], .inchat-sg[data-state="rejected"] { cursor: default; opacity: .8; }
+.inchat-sg-empty { margin: 4px 0; font: 400 13px/1.45 var(--font-ui); color: var(--ink-2); }
+.inchat-sg-decided > summary { cursor: pointer; padding: 8px 0; font: 400 13px/1 var(--font-ui); color: var(--ink-2); list-style: none; }
+.inchat-sg-decided > summary::-webkit-details-marker { display: none; }
+.inchat-sg-decided[open] { display: flex; flex-direction: column; gap: 8px; }
+
+/* The draft changed somewhere else: one calm line over the page, and the writer chooses. */
+.inchat #page .inchat-notice {
+  position: relative; z-index: 5; margin: 12px auto 0; max-width: min(640px, calc(100% - 32px)); box-sizing: border-box;
+  padding: 12px 16px; border: 1px solid var(--edge); border-radius: 6px; background: var(--surface, #FFFDF8);
+  font: 400 14px/1.4 var(--font-ui); color: var(--ink);
+}
+.inchat #page .inchat-notice[hidden] { display: none; }
+.inchat #page .inchat-notice p { margin: 0; }
+.inchat-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.inchat-notice-actions .word {
+  min-height: 32px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--rule); background: none;
+  color: var(--ink); font: 500 13px/1 var(--font-ui); cursor: pointer;
+}
+.inchat-notice-actions .word:first-child { background: var(--ink); border-color: var(--ink); color: var(--paper); }
