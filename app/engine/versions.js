@@ -308,6 +308,8 @@
   var JOURNAL = 'castor.versions.journal';
   var COMPOSER = 'castor.versions.composer';
   var PREFS = 'castor.versions.prefs';
+  var RECOVERY_PAUSE = 6000;
+  var RECOVERY_TIMEOUT = 15000;
 
   var S = {
     path: '', data: null, source: '', spans: {}, open: null, run: null, tray: {}, talk: {}, draft: null,
@@ -333,7 +335,6 @@
     if (!changed) { paintSettings(); return on; }
     if (!on) { S.open = null; S.run = null; hideTip(); }
     if (on && !S.data && articlePath() && !reviewing()) load(); else render();
-    if (on && passages().some(function (p) { return p.recovered; })) scheduleRecovery();
     paintSettings();
     if (Castor.bus && Castor.bus.emit) Castor.bus.emit('versions:shown', { on: on });
     return on;
@@ -419,7 +420,6 @@
     S.fetched = S.path;
     respan(true);
     render();
-    if (passages().some(function (p) { return p.recovered; })) scheduleRecovery();
   }
   function load() {
     var path = articlePath();
@@ -429,9 +429,11 @@
       Object.keys(S.saveTimers).forEach(function (k) { global.clearTimeout(S.saveTimers[k]); });
       global.clearTimeout(S.anchorTimer);
       global.clearTimeout(S.recoveryTimer);
+      S.recoveryTimer = 0;
       S.path = path; S.data = null; S.open = null; S.run = null; S.spans = {}; S.local = {}; S.born = {}; S.forkedKept = {};
       S.saveTimers = {}; S.lost = []; S.tray = {}; S.talk = {}; S.anchoring = {};
       S.lostOpen = false; S.lostPick = null; S.recovering = null;
+      S.recoveryBaseUntil = Date.now() + RECOVERY_PAUSE;
       if (toastEl) { toastEl.classList.remove('on'); undoFn = null; }
       // A comment being written stays on the device (COMPOSER) and comes back with its own article.
       var kept = read(COMPOSER, null);
@@ -536,36 +538,50 @@
       suffix: Array.from(src.slice(span.end, span.end + 128)).slice(0, 64).join('') };
   }
   function sameAnchor(a, b) { return a.quote === b.quote && a.prefix === b.prefix && a.suffix === b.suffix; }
+  function recoverable(p) { return p && p.recovered && live(p).length > 1; }
+  function recoverySnapshot() {
+    if (!S.data || !Castor.saver || !shown() || readOnly()) return null;
+    var snap = Castor.saver.snapshot();
+    return snap.path === S.path && (!snap.base || snap.base === S.data.articleSha) ? snap : null;
+  }
+  function awaitingRecoveryBase(snap) { return !snap.base && Date.now() < S.recoveryBaseUntil; }
+  function sameRecovery(p, request) {
+    return p && p.recovered && p.id === request.id && S.data.articleSha === request.base &&
+      sameAnchor(p.anchor, request.anchor) && sameAnchor(p.recovered, request.suggestion);
+  }
   function scheduleRecovery(delay) {
     global.clearTimeout(S.recoveryTimer);
-    S.recoveryTimer = global.setTimeout(recoverAnchor, delay || 0);
+    S.recoveryTimer = global.setTimeout(function () { S.recoveryTimer = 0; recoverAnchor(); }, delay || 0);
   }
   function recoverAnchor() {
-    if (!S.data || !Castor.saver || !shown() || readOnly() || S.recovering) return;
-    var snap = Castor.saver.snapshot();
-    if (!snap.clean || snap.path !== S.path || S.busy) { scheduleRecovery(6000); return; }
-    if (snap.base !== S.data.articleSha) return;
-    var p = S.lost.map(passage).find(function (p) { return p.recovered && live(p).length > 1; });
+    if (!S.data || !available() || !article() || !shown()) return;
+    if (S.recovering) { renderLost(); return; }
+    var p = S.lost.map(passage).find(recoverable);
     if (!p) return;
-    var path = S.path, request = S.recovering = {};
-    call(Object.assign({ action: 'anchor', passage: p.id, articleBase: snap.base, previousAnchor: p.anchor, recover: true }, p.recovered), path).then(function (body) {
+    var snap = recoverySnapshot();
+    // At first open the saver may still be reading the revision. Give that read one short wait.
+    if (snap && awaitingRecoveryBase(snap)) { scheduleRecovery(S.recoveryBaseUntil - Date.now()); return; }
+    if (!snap || !snap.base) { renderLost(); return; }
+    if (!snap.clean || S.busy) { scheduleRecovery(RECOVERY_PAUSE); renderLost(); return; }
+    var path = S.path, request = S.recovering = { id: p.id, base: snap.base, anchor: p.anchor, suggestion: p.recovered };
+    renderLost();
+    var timeout = global.setTimeout(finish, RECOVERY_TIMEOUT);
+    function finish(confirmed) {
+      global.clearTimeout(timeout);
       if (S.recovering !== request || S.path !== path) return;
-      var current = passage(p.id), confirmed = body.versions.passages.find(function (item) { return item.id === p.id; });
-      if (current && confirmed && sameAnchor(current.anchor, p.anchor)) {
-        current.anchor = confirmed.anchor;
-        delete current.recovered;
-        respan(true);
-        render();
-      }
-      S.recovering = null;
-      scheduleRecovery();
-    }).catch(function () {
-      if (S.recovering !== request) return;
       S.recovering = null;
       var current = passage(p.id);
-      // Re-read on a later visit or reconnect. A refused suggestion still belongs in the list.
-      if (current && sameAnchor(current.anchor, p.anchor)) delete current.recovered;
-      scheduleRecovery();
+      if (sameRecovery(current, request)) {
+        // A refusal or unanswered request leaves the passage in the list until a fresh payload.
+        delete current.recovered;
+        if (confirmed && confirmed.anchor) { current.anchor = confirmed.anchor; respan(true); }
+      }
+      render();
+    }
+    call(Object.assign({ action: 'anchor', passage: p.id, articleBase: snap.base, previousAnchor: p.anchor, recover: true }, p.recovered), path).then(function (body) {
+      finish(body.versions.passages.find(function (item) { return item.id === p.id; }));
+    }).catch(function () {
+      finish();
     });
   }
   function refreshAnchors() {
@@ -953,10 +969,18 @@
     var control = S.lostEl && S.lostEl.querySelector(selector);
     if (control) control.focus({ preventScroll: true });
   }
-  /* The editor may replace all its children on a repaint. Keep this line in the same scroll area,
-     just after the editor, so a phone layout or mode change cannot wipe it out. */
+  /* Leave out recoverable passages while a request can run or is awaiting an answer for this
+     revision. While typing or another action delays a request, count it until recovery can run.
+     The saver gets a short wait to learn the revision on first open.
+     Keep the line beside the editor so its repaints cannot wipe it out. */
   function renderLost() {
-    var a = article(), list = S.lost.map(passage).filter(Boolean);
+    var a = article(), snap = recoverySnapshot();
+    var ready = snap && (awaitingRecoveryBase(snap) || snap.base && snap.clean && !S.busy);
+    var unresolved = S.lost.map(passage).filter(Boolean);
+    if (snap && (snap.base || ready) && !S.recovering && !S.recoveryTimer && unresolved.some(recoverable)) scheduleRecovery();
+    var list = unresolved.filter(function (p) {
+      return !recoverable(p) || !(ready || snap && S.recovering && sameRecovery(p, S.recovering));
+    });
     if (!list.length) {
       if (S.lostEl) S.lostEl.remove();
       S.lostEl = null; S.lostOpen = false; S.lostPick = null;
@@ -1658,6 +1682,7 @@
       bus.on('who:set', function () { S.born = {}; });
       bus.on('live:reload', function () { global.setTimeout(function () { if (articlePath() !== S.path) load(); else { respan(); render(); } }, 0); });
       bus.on('piece:saved', function (e) { if (e && e.path === S.path) scheduleAnchor(); });
+      bus.on('save:state', function () { if (S.lost.map(passage).some(recoverable)) scheduleRecovery(); });
     }
     // On the window, so it comes before the editor's own keys: its Enter over selected words replaces them.
     global.addEventListener('keydown', onDocumentKey, true);
